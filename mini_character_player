@@ -1,0 +1,192 @@
+-- Mini Character Player GUI (0.05x / 6.00x - Temiz & Görünür Sürüm)
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+local CoreGui = game:GetService("CoreGui")
+
+local LocalPlayer = Players.LocalPlayer
+if not LocalPlayer then
+	Players:GetPropertyChangedSignal("LocalPlayer"):Wait()
+	LocalPlayer = Players.LocalPlayer
+end
+
+local MIN_SCALE, MAX_SCALE = 0.05, 6.00
+local currentScale = 1.0
+
+local env = (type(getgenv) == "function" and select(1, pcall(getgenv)) and getgenv()) or _G
+if type(env.__MINI_CHARACTER_PLAYER_CLEANUP) == "function" then
+	pcall(env.__MINI_CHARACTER_PLAYER_CLEANUP)
+end
+
+local baseSizes, baseMeshes, baseJoints, baseWelds = {}, {}, {}, {}
+local baseHipHeight = nil
+local trackedChar = nil
+local connections = {}
+
+local function getGuiParent()
+	local ok, res = pcall(function() return gethui and gethui() end)
+	if ok and res then return res end
+	local testOk = pcall(function()
+		local f = Instance.new("Frame")
+		f.Parent = CoreGui
+		f:Destroy()
+	end)
+	if testOk then return CoreGui end
+	return LocalPlayer:FindFirstChildOfClass("PlayerGui") or LocalPlayer:WaitForChild("PlayerGui", 10)
+end
+
+local function scaleCFramePos(cf, s)
+	return CFrame.fromMatrix(cf.Position * s, cf.XVector, cf.YVector, cf.ZVector)
+end
+
+local function captureRig(character)
+	table.clear(baseSizes)
+	table.clear(baseMeshes)
+	table.clear(baseJoints)
+	table.clear(baseWelds)
+	baseHipHeight = nil
+
+	local hum = character:FindFirstChildOfClass("Humanoid")
+	if hum then baseHipHeight = hum.HipHeight end
+
+	for _, obj in ipairs(character:GetDescendants()) do
+		if obj:IsA("BasePart") then
+			baseSizes[obj] = obj.Size
+		elseif obj:IsA("SpecialMesh") then
+			baseMeshes[obj] = obj.Scale
+		elseif obj:IsA("Motor6D") then
+			baseJoints[obj] = { C0 = obj.C0, C1 = obj.C1 }
+		elseif obj:IsA("Weld") and obj.Part0 and obj.Part1 then
+			if obj.Part0:IsDescendantOf(character) and obj.Part1:IsDescendantOf(character) then
+				baseWelds[obj] = { C0 = obj.C0, C1 = obj.C1 }
+			end
+		end
+	end
+end
+
+local function applyScale(character, scale)
+	for part, origSize in pairs(baseSizes) do
+		if part and part.Parent then
+			pcall(function() part.Size = origSize * scale end)
+		end
+	end
+	for mesh, origScale in pairs(baseMeshes) do
+		if mesh and mesh.Parent then
+			pcall(function() mesh.Scale = origScale * scale end)
+		end
+	end
+	for joint, d in pairs(baseJoints) do
+		if joint and joint.Parent then
+			pcall(function()
+				joint.C0 = scaleCFramePos(d.C0, scale)
+				joint.C1 = scaleCFramePos(d.C1, scale)
+			end)
+		end
+	end
+	for weld, d in pairs(baseWelds) do
+		if weld and weld.Parent then
+			pcall(function()
+				weld.C0 = scaleCFramePos(d.C0, scale)
+				weld.C1 = scaleCFramePos(d.C1, scale)
+			end)
+		end
+	end
+	local hum = character:FindFirstChildOfClass("Humanoid")
+	if hum and baseHipHeight and baseHipHeight > 0.05 then
+		pcall(function() hum.HipHeight = baseHipHeight * scale end)
+	end
+end
+
+local function setScale(val)
+	currentScale = math.clamp(math.floor(val * 100 + 0.5) / 100, MIN_SCALE, MAX_SCALE)
+	local char = LocalPlayer.Character
+	if not char then return end
+	if char ~= trackedChar or next(baseSizes) == nil then
+		trackedChar = char
+		captureRig(char)
+	end
+	applyScale(char, currentScale)
+end
+
+-- GUI
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "MiniCharacterPlayerGui"
+screenGui.ResetOnSpawn = false
+screenGui.IgnoreGuiInset = true
+screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+screenGui.Parent = getGuiParent()
+
+local frame = Instance.new("Frame")
+frame.Size = UDim2.fromOffset(324, 226)
+frame.Position = UDim2.fromOffset(26, 200)
+frame.BackgroundColor3 = Color3.fromRGB(22, 27, 38)
+frame.BorderSizePixel = 0
+frame.Active = true
+frame.ClipsDescendants = true
+frame.ZIndex = 2
+frame.Parent = screenGui
+Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 14)
+
+local frameStroke = Instance.new("UIStroke")
+frameStroke.Color = Color3.fromRGB(98, 152, 245)
+frameStroke.Thickness = 1.4
+frameStroke.Parent = frame
+
+local header = Instance.new("Frame")
+header.Size = UDim2.new(1, 0, 0, 44)
+header.BackgroundColor3 = Color3.fromRGB(30, 37, 52)
+header.BorderSizePixel = 0
+header.ZIndex = 3
+header.Parent = frame
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -144, 1, 0)
+title.Position = UDim2.fromOffset(14, 0)
+title.BackgroundTransparency = 1
+title.Text = "Mini Character Player"
+title.TextColor3 = Color3.fromRGB(245, 248, 255)
+title.Font = Enum.Font.GothamBold
+title.TextSize = 14
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.ZIndex = 4
+title.Parent = header
+
+local scalePill = Instance.new("TextLabel")
+scalePill.Size = UDim2.fromOffset(68, 26)
+scalePill.Position = UDim2.new(1, -110, 0.5, -13)
+scalePill.BackgroundColor3 = Color3.fromRGB(54, 108, 205)
+scalePill.TextColor3 = Color3.fromRGB(255, 255, 255)
+scalePill.Font = Enum.Font.GothamBold
+scalePill.TextSize = 12
+scalePill.Text = "1.00x"
+scalePill.BorderSizePixel = 0
+scalePill.ZIndex = 4
+scalePill.Parent = header
+Instance.new("UICorner", scalePill).CornerRadius = UDim.new(1, 0)
+
+local collapseBtn = Instance.new("TextButton")
+collapseBtn.Size = UDim2.fromOffset(28, 26)
+collapseBtn.Position = UDim2.new(1, -36, 0.5, -13)
+collapseBtn.BackgroundColor3 = Color3.fromRGB(46, 56, 78)
+collapseBtn.TextColor3 = Color3.fromRGB(240, 245, 255)
+collapseBtn.Font = Enum.Font.GothamBold
+collapseBtn.TextSize = 14
+collapseBtn.Text = "-"
+collapseBtn.BorderSizePixel = 0
+collapseBtn.ZIndex = 4
+collapseBtn.Parent = header
+Instance.new("UICorner", collapseBtn).CornerRadius = UDim.new(0, 7)
+
+local body = Instance.new("Frame")
+body.Size = UDim2.new(1, 0, 1, -44)
+body.Position = UDim2.fromOffset(0, 44)
+body.BackgroundColor3 = Color3.fromRGB(22, 27, 38)
+body.BorderSizePixel = 0
+body.ZIndex = 3
+body.Parent = frame
+
+local trackBg = Instance.new("Frame")
+trackBg.Size = UDim2.new(1, -28, 0, 14)
+trackBg.Position = UDim2.fromOffset(14, 16)
+trackBg.BackgroundColor3 = Color
