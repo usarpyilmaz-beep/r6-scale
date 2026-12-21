@@ -1,0 +1,387 @@
+-- Player Size GUI Changer (player_size_gui_changer - 0.10x / 6.00x + FOV Kontrolü)
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local CoreGui = game:GetService("CoreGui")
+
+local LocalPlayer = Players.LocalPlayer
+if not LocalPlayer then
+	Players:GetPropertyChangedSignal("LocalPlayer"):Wait()
+	LocalPlayer = Players.LocalPlayer
+end
+
+local MIN_SCALE, MAX_SCALE = 0.10, 6.00
+local MIN_FOV, MAX_FOV = 40, 120
+local currentScale = 1.0
+local moveScaleEnabled = true
+local autoApplyEnabled = true
+local fovEnabled = true
+local isRespawning = false
+
+local env = (type(getgenv) == "function" and select(1, pcall(getgenv)) and getgenv()) or _G
+if type(env.__PLAYER_SIZE_GUI_CHANGER_CLEANUP) == "function" then
+	pcall(env.__PLAYER_SIZE_GUI_CHANGER_CLEANUP)
+end
+
+local baseSizes, baseMeshes, baseJoints, baseWelds = {}, {}, {}, {}
+local baseHipHeight = nil
+local baseWalkSpeed = 16
+local baseJumpPower = 50
+local baseJumpHeight = 7.2
+local baseFov = 70
+local targetFov = 70
+local trackedChar = nil
+local connections = {}
+
+local function getGuiParent()
+	local ok, res = pcall(function() return gethui and gethui() end)
+	if ok and res then return res end
+	local testOk = pcall(function()
+		local f = Instance.new("Frame")
+		f.Parent = CoreGui
+		f:Destroy()
+	end)
+	if testOk then return CoreGui end
+	return LocalPlayer:WaitForChild("PlayerGui")
+end
+
+local function scaleCFramePos(cf, s)
+	return CFrame.fromMatrix(cf.Position * s, cf.XVector, cf.YVector, cf.ZVector)
+end
+
+local function applyFov(fovVal)
+	local cam = workspace.CurrentCamera
+	if not cam then return end
+	local clamped = math.clamp(fovVal, MIN_FOV, MAX_FOV)
+	pcall(function()
+		cam.FieldOfView = fovEnabled and clamped or baseFov
+	end)
+end
+
+local function captureRig(character)
+	table.clear(baseSizes)
+	table.clear(baseMeshes)
+	table.clear(baseJoints)
+	table.clear(baseWelds)
+	baseHipHeight = nil
+
+	local hum = character:FindFirstChildOfClass("Humanoid")
+	if hum then
+		baseHipHeight = hum.HipHeight
+		baseWalkSpeed = hum.WalkSpeed > 0 and hum.WalkSpeed or 16
+		baseJumpPower = hum.JumpPower > 0 and hum.JumpPower or 50
+		baseJumpHeight = hum.JumpHeight > 0 and hum.JumpHeight or 7.2
+	end
+
+	local cam = workspace.CurrentCamera
+	if cam and cam.FieldOfView >= MIN_FOV and cam.FieldOfView <= MAX_FOV then
+		baseFov = cam.FieldOfView
+	end
+
+	for _, obj in ipairs(character:GetDescendants()) do
+		if obj:IsA("BasePart") then
+			baseSizes[obj] = obj.Size
+		elseif obj:IsA("SpecialMesh") then
+			baseMeshes[obj] = obj.Scale
+		elseif obj:IsA("Motor6D") then
+			baseJoints[obj] = { C0 = obj.C0, C1 = obj.C1 }
+		elseif obj:IsA("Weld") and obj.Part0 and obj.Part1 then
+			if obj.Part0:IsDescendantOf(character) and obj.Part1:IsDescendantOf(character) then
+				baseWelds[obj] = { C0 = obj.C0, C1 = obj.C1 }
+			end
+		end
+	end
+end
+
+local function repairJoints(character, scale)
+	for joint, d in pairs(baseJoints) do
+		if joint and joint.Parent then
+			pcall(function()
+				joint.C0 = scaleCFramePos(d.C0, scale)
+				joint.C1 = scaleCFramePos(d.C1, scale)
+			end)
+		end
+	end
+	for weld, d in pairs(baseWelds) do
+		if weld and weld.Parent then
+			pcall(function()
+				weld.C0 = scaleCFramePos(d.C0, scale)
+				weld.C1 = scaleCFramePos(d.C1, scale)
+			end)
+		end
+	end
+end
+
+local function hasDetachedLimb(character, scale)
+	local hrp = character:FindFirstChild("HumanoidRootPart")
+	if not hrp then return false end
+	local maxDist = math.max(4, scale * 12)
+	local names = { "Left Leg", "Right Leg", "LeftLowerLeg", "RightLowerLeg", "LeftFoot", "RightFoot" }
+	for _, name in ipairs(names) do
+		local limb = character:FindFirstChild(name)
+		if limb and limb:IsA("BasePart") and (limb.Position - hrp.Position).Magnitude > maxDist then
+			return true
+		end
+	end
+	return false
+end
+
+local function applyScale(character, scale)
+	scale = math.clamp(scale, MIN_SCALE, MAX_SCALE)
+
+	for part, origSize in pairs(baseSizes) do
+		if part and part.Parent then
+			pcall(function()
+				part.Size = origSize * scale
+				if scale < 0.45 then
+					part.CustomPhysicalProperties = PhysicalProperties.new(0.8, 1.2, 0, 1, 1)
+				else
+					part.CustomPhysicalProperties = nil
+				end
+			end)
+		end
+	end
+	for mesh, origScale in pairs(baseMeshes) do
+		if mesh and mesh.Parent then
+			pcall(function() mesh.Scale = origScale * scale end)
+		end
+	end
+
+	repairJoints(character, scale)
+
+	local hum = character:FindFirstChildOfClass("Humanoid")
+	if hum then
+		if scale == 1.0 then
+			pcall(function()
+				if baseHipHeight then hum.HipHeight = baseHipHeight end
+				hum.WalkSpeed = baseWalkSpeed
+				if hum.UseJumpPower then
+					hum.JumpPower = baseJumpPower
+				else
+					hum.JumpHeight = baseJumpHeight
+				end
+			end)
+		else
+			if hum.RigType == Enum.HumanoidRigType.R15 and baseHipHeight and baseHipHeight > 0.05 then
+				pcall(function() hum.HipHeight = math.max(0.25, baseHipHeight * scale) end)
+			end
+			if moveScaleEnabled then
+				local speedFactor = math.clamp(0.55 + scale * 0.45, 0.55, 2.2)
+				local jumpFactor = math.clamp(scale, 0.45, 2.0)
+				pcall(function()
+					hum.WalkSpeed = baseWalkSpeed * speedFactor
+					if hum.UseJumpPower then
+						hum.JumpPower = baseJumpPower * jumpFactor
+					else
+						hum.JumpHeight = baseJumpHeight * jumpFactor
+					end
+				end)
+			end
+		end
+	end
+
+	local hrp = character:FindFirstChild("HumanoidRootPart")
+	if hrp and scale < 0.45 and hum and hum.MoveDirection.Magnitude < 0.05 then
+		local v = hrp.AssemblyLinearVelocity
+		if Vector3.new(v.X, 0, v.Z).Magnitude > 1.5 then
+			pcall(function()
+				hrp.AssemblyLinearVelocity = Vector3.new(0, math.min(v.Y, 0), 0)
+			end)
+		end
+	end
+
+	applyFov(targetFov)
+end
+
+local function setScale(val)
+	currentScale = math.clamp(math.floor(val * 100 + 0.5) / 100, MIN_SCALE, MAX_SCALE)
+	local char = LocalPlayer.Character
+	if not char then return end
+	if char ~= trackedChar or next(baseSizes) == nil then
+		trackedChar = char
+		captureRig(char)
+	end
+	applyScale(char, currentScale)
+end
+
+local function setFov(val)
+	targetFov = math.clamp(math.floor(val + 0.5), MIN_FOV, MAX_FOV)
+	applyFov(targetFov)
+end
+
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "PlayerSizeGuiChanger"
+screenGui.ResetOnSpawn = false
+pcall(function() screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling end)
+screenGui.Parent = getGuiParent()
+
+local frame = Instance.new("Frame")
+frame.Size = UDim2.fromOffset(256, 326)
+frame.Position = UDim2.fromScale(0.03, 0.24)
+frame.BackgroundColor3 = Color3.fromRGB(24, 26, 32)
+frame.BorderSizePixel = 0
+frame.Active = true
+frame.Draggable = true
+frame.Parent = screenGui
+Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 10)
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -16, 0, 26)
+title.Position = UDim2.fromOffset(8, 6)
+title.BackgroundTransparency = 1
+title.Text = "Player Size GUI Changer: 1.00x"
+title.TextColor3 = Color3.fromRGB(240, 244, 248)
+title.Font = Enum.Font.GothamBold
+title.TextSize = 13
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Parent = frame
+
+local trackBg = Instance.new("Frame")
+trackBg.Size = UDim2.new(1, -24, 0, 12)
+trackBg.Position = UDim2.fromOffset(12, 40)
+trackBg.BackgroundColor3 = Color3.fromRGB(52, 57, 70)
+trackBg.BorderSizePixel = 0
+trackBg.Parent = frame
+Instance.new("UICorner", trackBg).CornerRadius = UDim.new(1, 0)
+
+local fill = Instance.new("Frame")
+fill.Size = UDim2.fromScale(0.15, 1)
+fill.BackgroundColor3 = Color3.fromRGB(88, 166, 255)
+fill.BorderSizePixel = 0
+fill.Parent = trackBg
+Instance.new("UICorner", fill).CornerRadius = UDim.new(1, 0)
+
+local function makeBtn(text, xPos, yPos, w, h)
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.fromOffset(w, h or 30)
+	btn.Position = UDim2.fromOffset(xPos, yPos)
+	btn.BackgroundColor3 = Color3.fromRGB(39, 43, 54)
+	btn.TextColor3 = Color3.fromRGB(240, 244, 248)
+	btn.Font = Enum.Font.GothamMedium
+	btn.TextSize = 12
+	btn.Text = text
+	btn.BorderSizePixel = 0
+	btn.Parent = frame
+	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 7)
+	return btn
+end
+
+local shrinkBtn = makeBtn("-0.25", 12, 62, 73, 30)
+local resetBtn  = makeBtn("1.00x", 91, 62, 74, 30)
+local growBtn   = makeBtn("+0.50", 171, 62, 73, 30)
+
+local pMin  = makeBtn("0.10x", 12, 98, 73, 26)
+local pMid  = makeBtn("2.50x", 91, 98, 74, 26)
+local pHuge = makeBtn("5.00x", 171, 98, 73, 26)
+
+local customBox = Instance.new("TextBox")
+customBox.Size = UDim2.fromOffset(153, 28)
+customBox.Position = UDim2.fromOffset(12, 130)
+customBox.BackgroundColor3 = Color3.fromRGB(32, 36, 46)
+customBox.TextColor3 = Color3.fromRGB(240, 244, 248)
+customBox.PlaceholderText = "Özel (0.10 - 6.00)"
+customBox.Text = ""
+customBox.Font = Enum.Font.GothamMedium
+customBox.TextSize = 12
+customBox.BorderSizePixel = 0
+customBox.Parent = frame
+Instance.new("UICorner", customBox).CornerRadius = UDim.new(0, 7)
+
+local applyCustomBtn = makeBtn("Uygula", 171, 130, 73, 28)
+
+local fovLabel = Instance.new("TextLabel")
+fovLabel.Size = UDim2.new(1, -16, 0, 20)
+fovLabel.Position = UDim2.fromOffset(8, 162)
+fovLabel.BackgroundTransparency = 1
+fovLabel.Text = "FOV: 70"
+fovLabel.TextColor3 = Color3.fromRGB(205, 218, 240)
+fovLabel.Font = Enum.Font.GothamBold
+fovLabel.TextSize = 12
+fovLabel.TextXAlignment = Enum.TextXAlignment.Left
+fovLabel.Parent = frame
+
+local fovTrackBg = Instance.new("Frame")
+fovTrackBg.Size = UDim2.new(1, -24, 0, 10)
+fovTrackBg.Position = UDim2.fromOffset(12, 186)
+fovTrackBg.BackgroundColor3 = Color3.fromRGB(52, 57, 70)
+fovTrackBg.BorderSizePixel = 0
+fovTrackBg.Parent = frame
+Instance.new("UICorner", fovTrackBg).CornerRadius = UDim.new(1, 0)
+
+local fovFill = Instance.new("Frame")
+fovFill.Size = UDim2.fromScale(0.375, 1)
+fovFill.BackgroundColor3 = Color3.fromRGB(115, 215, 180)
+fovFill.BorderSizePixel = 0
+fovFill.Parent = fovTrackBg
+Instance.new("UICorner", fovFill).CornerRadius = UDim.new(1, 0)
+
+local fovMinusBtn = makeBtn("-5", 12, 204, 46, 26)
+local fovBox = Instance.new("TextBox")
+fovBox.Size = UDim2.fromOffset(78, 26)
+fovBox.Position = UDim2.fromOffset(64, 204)
+fovBox.BackgroundColor3 = Color3.fromRGB(32, 36, 46)
+fovBox.TextColor3 = Color3.fromRGB(240, 244, 248)
+fovBox.PlaceholderText = "FOV"
+fovBox.Text = ""
+fovBox.Font = Enum.Font.GothamMedium
+fovBox.TextSize = 12
+fovBox.BorderSizePixel = 0
+fovBox.Parent = frame
+Instance.new("UICorner", fovBox).CornerRadius = UDim.new(0, 7)
+
+local fovPlusBtn  = makeBtn("+5", 148, 204, 46, 26)
+local fovResetBtn = makeBtn("70", 200, 204, 44, 26)
+
+local moveToggleBtn = makeBtn("MoveScale: ON", 12, 238, 82, 26)
+local autoToggleBtn = makeBtn("AutoApply: ON", 98, 238, 80, 26)
+local fovToggleBtn  = makeBtn("FOV: ON", 182, 238, 62, 26)
+
+local repairBtn = makeBtn("Repair", 12, 272, 73, 36)
+local offBtn    = makeBtn("Kapat ve Sıfırla", 91, 272, 153, 36)
+
+local function syncGui()
+	local alpha = (currentScale - MIN_SCALE) / (MAX_SCALE - MIN_SCALE)
+	fill.Size = UDim2.fromScale(math.clamp(alpha, 0, 1), 1)
+	title.Text = string.format("Player Size GUI Changer: %.2fx", currentScale)
+
+	local fovAlpha = (targetFov - MIN_FOV) / (MAX_FOV - MIN_FOV)
+	fovFill.Size = UDim2.fromScale(math.clamp(fovAlpha, 0, 1), 1)
+	fovLabel.Text = string.format("FOV: %d", targetFov)
+
+	moveToggleBtn.Text = moveScaleEnabled and "MoveScale: ON" or "MoveScale: OFF"
+	autoToggleBtn.Text = autoApplyEnabled and "AutoApply: ON" or "AutoApply: OFF"
+	fovToggleBtn.Text  = fovEnabled and "FOV: ON" or "FOV: OFF"
+end
+
+do
+	local cam = workspace.CurrentCamera
+	if cam and cam.FieldOfView >= MIN_FOV and cam.FieldOfView <= MAX_FOV then
+		baseFov = cam.FieldOfView
+		targetFov = math.floor(cam.FieldOfView + 0.5)
+	end
+end
+
+local draggingScale = false
+local draggingFov = false
+
+local function updateScaleFromInput(input)
+	local relX = (input.Position.X - trackBg.AbsolutePosition.X) / math.max(1, trackBg.AbsoluteSize.X)
+	setScale(MIN_SCALE + math.clamp(relX, 0, 1) * (MAX_SCALE - MIN_SCALE))
+	syncGui()
+end
+
+local function updateFovFromInput(input)
+	local relX = (input.Position.X - fovTrackBg.AbsolutePosition.X) / math.max(1, fovTrackBg.AbsoluteSize.X)
+	setFov(MIN_FOV + math.clamp(relX, 0, 1) * (MAX_FOV - MIN_FOV))
+	syncGui()
+end
+
+table.insert(connections, trackBg.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		draggingScale = true
+		updateScaleFromInput(input)
+	end
+end))
+table.insert(connections, fovTrackBg.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		draggingFov =
