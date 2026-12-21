@@ -1,0 +1,220 @@
+-- Character Size GUI (characte_size - 0.47x / 6.00x + FOV Kontrolü)
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local CoreGui = game:GetService("CoreGui")
+
+local LocalPlayer = Players.LocalPlayer
+if not LocalPlayer then
+	Players:GetPropertyChangedSignal("LocalPlayer"):Wait()
+	LocalPlayer = Players.LocalPlayer
+end
+
+local MIN_SCALE, MAX_SCALE = 0.47, 6.00
+local MIN_FOV, MAX_FOV = 40, 120
+local currentScale = 1.0
+local moveScaleEnabled = true
+local autoApplyEnabled = true
+local fovEnabled = true
+local isRespawning = false
+
+local env = (type(getgenv) == "function" and select(1, pcall(getgenv)) and getgenv()) or _G
+if type(env.__CHARACTER_SIZE_CLEANUP) == "function" then
+	pcall(env.__CHARACTER_SIZE_CLEANUP)
+end
+
+local baseSizes, baseMeshes, baseJoints, baseWelds = {}, {}, {}, {}
+local baseHipHeight = nil
+local baseWalkSpeed = 16
+local baseJumpPower = 50
+local baseJumpHeight = 7.2
+local baseFov = 70
+local targetFov = 70
+local trackedChar = nil
+local connections = {}
+
+local function getGuiParent()
+	local ok, res = pcall(function() return gethui and gethui() end)
+	if ok and res then return res end
+	local testOk = pcall(function()
+		local f = Instance.new("Frame")
+		f.Parent = CoreGui
+		f:Destroy()
+	end)
+	if testOk then return CoreGui end
+	return LocalPlayer:WaitForChild("PlayerGui")
+end
+
+local function scaleCFramePos(cf, s)
+	return CFrame.fromMatrix(cf.Position * s, cf.XVector, cf.YVector, cf.ZVector)
+end
+
+local function applyFov(fovVal)
+	local cam = workspace.CurrentCamera
+	if not cam then return end
+	local clamped = math.clamp(fovVal, MIN_FOV, MAX_FOV)
+	pcall(function()
+		cam.FieldOfView = fovEnabled and clamped or baseFov
+	end)
+end
+
+local function captureRig(character)
+	table.clear(baseSizes)
+	table.clear(baseMeshes)
+	table.clear(baseJoints)
+	table.clear(baseWelds)
+	baseHipHeight = nil
+
+	local hum = character:FindFirstChildOfClass("Humanoid")
+	if hum then
+		baseHipHeight = hum.HipHeight
+		baseWalkSpeed = hum.WalkSpeed > 0 and hum.WalkSpeed or 16
+		baseJumpPower = hum.JumpPower > 0 and hum.JumpPower or 50
+		baseJumpHeight = hum.JumpHeight > 0 and hum.JumpHeight or 7.2
+	end
+
+	local cam = workspace.CurrentCamera
+	if cam and cam.FieldOfView >= MIN_FOV and cam.FieldOfView <= MAX_FOV then
+		baseFov = cam.FieldOfView
+	end
+
+	for _, obj in ipairs(character:GetDescendants()) do
+		if obj:IsA("BasePart") then
+			baseSizes[obj] = obj.Size
+		elseif obj:IsA("SpecialMesh") then
+			baseMeshes[obj] = obj.Scale
+		elseif obj:IsA("Motor6D") then
+			baseJoints[obj] = { C0 = obj.C0, C1 = obj.C1 }
+		elseif obj:IsA("Weld") and obj.Part0 and obj.Part1 then
+			if obj.Part0:IsDescendantOf(character) and obj.Part1:IsDescendantOf(character) then
+				baseWelds[obj] = { C0 = obj.C0, C1 = obj.C1 }
+			end
+		end
+	end
+end
+
+local function repairJoints(character, scale)
+	for joint, d in pairs(baseJoints) do
+		if joint and joint.Parent then
+			pcall(function()
+				joint.C0 = scaleCFramePos(d.C0, scale)
+				joint.C1 = scaleCFramePos(d.C1, scale)
+			end)
+		end
+	end
+	for weld, d in pairs(baseWelds) do
+		if weld and weld.Parent then
+			pcall(function()
+				weld.C0 = scaleCFramePos(d.C0, scale)
+				weld.C1 = scaleCFramePos(d.C1, scale)
+			end)
+		end
+	end
+end
+
+local function hasDetachedLimb(character, scale)
+	local hrp = character:FindFirstChild("HumanoidRootPart")
+	if not hrp then return false end
+	local maxDist = math.max(4, scale * 12)
+	local names = { "Left Leg", "Right Leg", "LeftLowerLeg", "RightLowerLeg", "LeftFoot", "RightFoot" }
+	for _, name in ipairs(names) do
+		local limb = character:FindFirstChild(name)
+		if limb and limb:IsA("BasePart") and (limb.Position - hrp.Position).Magnitude > maxDist then
+			return true
+		end
+	end
+	return false
+end
+
+local function applyScale(character, scale)
+	scale = math.clamp(scale, MIN_SCALE, MAX_SCALE)
+
+	for part, origSize in pairs(baseSizes) do
+		if part and part.Parent then
+			pcall(function()
+				part.Size = origSize * scale
+				part.CustomPhysicalProperties = nil
+			end)
+		end
+	end
+	for mesh, origScale in pairs(baseMeshes) do
+		if mesh and mesh.Parent then
+			pcall(function() mesh.Scale = origScale * scale end)
+		end
+	end
+
+	repairJoints(character, scale)
+
+	local hum = character:FindFirstChildOfClass("Humanoid")
+	if hum then
+		if scale == 1.0 then
+			pcall(function()
+				if baseHipHeight then hum.HipHeight = baseHipHeight end
+				hum.WalkSpeed = baseWalkSpeed
+				if hum.UseJumpPower then
+					hum.JumpPower = baseJumpPower
+				else
+					hum.JumpHeight = baseJumpHeight
+				end
+			end)
+		else
+			if hum.RigType == Enum.HumanoidRigType.R15 and baseHipHeight and baseHipHeight > 0.05 then
+				pcall(function() hum.HipHeight = math.max(0.25, baseHipHeight * scale) end)
+			end
+			if moveScaleEnabled then
+				local speedFactor = math.clamp(0.55 + scale * 0.45, 0.55, 2.2)
+				local jumpFactor = math.clamp(scale, 0.47, 2.0)
+				pcall(function()
+					hum.WalkSpeed = baseWalkSpeed * speedFactor
+					if hum.UseJumpPower then
+						hum.JumpPower = baseJumpPower * jumpFactor
+					else
+						hum.JumpHeight = baseJumpHeight * jumpFactor
+					end
+				end)
+			end
+		end
+	end
+
+	applyFov(targetFov)
+end
+
+local function setScale(val)
+	currentScale = math.clamp(math.floor(val * 100 + 0.5) / 100, MIN_SCALE, MAX_SCALE)
+	local char = LocalPlayer.Character
+	if not char then return end
+	if char ~= trackedChar or next(baseSizes) == nil then
+		trackedChar = char
+		captureRig(char)
+	end
+	applyScale(char, currentScale)
+end
+
+local function setFov(val)
+	targetFov = math.clamp(math.floor(val + 0.5), MIN_FOV, MAX_FOV)
+	applyFov(targetFov)
+end
+
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "CharacterSizeGui"
+screenGui.ResetOnSpawn = false
+pcall(function() screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling end)
+screenGui.Parent = getGuiParent()
+
+local frame = Instance.new("Frame")
+frame.Size = UDim2.fromOffset(256, 326)
+frame.Position = UDim2.fromScale(0.03, 0.24)
+frame.BackgroundColor3 = Color3.fromRGB(24, 26, 32)
+frame.BorderSizePixel = 0
+frame.Active = true
+frame.Draggable = true
+frame.Parent = screenGui
+Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 10)
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -16, 0, 26)
+title.Position = UDim2.fromOffset(8, 6)
+title.BackgroundTransparency = 1
+title.Text = "Character Size: 1.00x"
+title.TextColor3 = Color3.fromRGB(240, 244, 248)
+title.Font = Enum.
