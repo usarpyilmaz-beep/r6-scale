@@ -1,0 +1,451 @@
+-- Mini Roblox Studio + Debug HUD + Studio Export (usarpyilmaz-beep/r6-scale)
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local Workspace = game:GetService("Workspace")
+local CoreGui = game:GetService("CoreGui")
+
+local LocalPlayer = Players.LocalPlayer
+if not LocalPlayer then
+	Players:GetPropertyChangedSignal("LocalPlayer"):Wait()
+	LocalPlayer = Players.LocalPlayer
+end
+
+local env = (type(getgenv) == "function" and select(1, pcall(getgenv)) and getgenv()) or _G
+if type(env.__MINI_STUDIO_CLEANUP) == "function" then
+	pcall(env.__MINI_STUDIO_CLEANUP)
+end
+
+local connections = {}
+local placedParts = {}
+local savedCheckpoint = nil
+
+local mode = "None" -- None, Place, Select, Delete
+local snapSize = 4
+local rotStepDeg = 45
+local currentShape = "Block" -- Block, Ball, Cylinder
+local currentMaterial = Enum.Material.SmoothPlastic
+local defaultAnchored = true
+local selectedPart = nil
+local currentYaw = 0
+
+local PALETTE = {
+	Color3.fromRGB(120, 180, 255),
+	Color3.fromRGB(240, 130, 160),
+	Color3.fromRGB(255, 185, 70),
+	Color3.fromRGB(120, 220, 170),
+	Color3.fromRGB(235, 238, 245),
+}
+local paletteIndex = 1
+local currentColor = PALETTE[paletteIndex]
+
+local function getGuiParent()
+	local ok, res = pcall(function() return gethui and gethui() end)
+	if ok and res then return res end
+	local testOk = pcall(function()
+		local f = Instance.new("Frame")
+		f.Parent = CoreGui
+		f:Destroy()
+	end)
+	if testOk then return CoreGui end
+	return LocalPlayer:FindFirstChildOfClass("PlayerGui") or LocalPlayer:WaitForChild("PlayerGui", 10)
+end
+
+local function snapVec(v, step)
+	if not step or step <= 0 then return v end
+	return Vector3.new(
+		math.round(v.X / step) * step,
+		math.round(v.Y / step) * step,
+		math.round(v.Z / step) * step
+	)
+end
+
+local function isOwnedPart(inst)
+	if not inst or not inst:IsA("BasePart") then return false end
+	for _, p in ipairs(placedParts) do
+		if p == inst then return true end
+	end
+	return false
+end
+
+local ghostPart = Instance.new("Part")
+ghostPart.Name = "MiniStudioGhost"
+ghostPart.Anchored = true
+ghostPart.CanCollide = false
+ghostPart.Transparency = 0.65
+ghostPart.Material = Enum.Material.ForceField
+
+local selectionBox = Instance.new("SelectionBox")
+selectionBox.Name = "MiniStudioSelectBox"
+selectionBox.LineThickness = 0.06
+selectionBox.Color3 = Color3.fromRGB(88, 166, 255)
+
+local function syncShapeToPart(p)
+	if currentShape == "Ball" then
+		p.Shape = Enum.PartType.Ball
+	elseif currentShape == "Cylinder" then
+		p.Shape = Enum.PartType.Cylinder
+	else
+		p.Shape = Enum.PartType.Block
+	end
+end
+
+local function setSelected(part)
+	selectedPart = (part and part.Parent and isOwnedPart(part)) and part or nil
+	selectionBox.Adornee = selectedPart
+	selectionBox.Parent = selectedPart and Workspace or nil
+end
+
+local function getRaycast(ignoreOwned)
+	local cam = Workspace.CurrentCamera
+	if not cam then return nil end
+	local mouse = UserInputService:GetMouseLocation()
+	local ray = cam:ViewportPointToRay(mouse.X, mouse.Y)
+
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	local ignore = { ghostPart }
+	if LocalPlayer.Character then table.insert(ignore, LocalPlayer.Character) end
+	if ignoreOwned then
+		for _, p in ipairs(placedParts) do
+			if p and p.Parent then table.insert(ignore, p) end
+		end
+	end
+	params.FilterDescendantsInstances = ignore
+	return Workspace:Raycast(ray.Origin, ray.Direction * 1200, params)
+end
+
+local function buildStudioExportCode()
+	local lines = {
+		"local folder = Instance.new('Folder')",
+		"folder.Name = 'ExportedMiniStudio'",
+		"folder.Parent = workspace",
+		"local items = {",
+	}
+
+	for _, p in ipairs(placedParts) do
+		if p and p.Parent and p:IsA("BasePart") then
+			local pos = p.Position
+			local sz = p.Size
+			local r = math.round(p.Color.R * 255)
+			local g = math.round(p.Color.G * 255)
+			local b = math.round(p.Color.B * 255)
+			local shapeStr = (p.Shape == Enum.PartType.Ball and "Ball")
+				or (p.Shape == Enum.PartType.Cylinder and "Cylinder" or "Block")
+			table.insert(lines, string.format(
+				"\t{ pos = Vector3.new(%.2f, %.2f, %.2f), size = Vector3.new(%.2f, %.2f, %.2f), color = Color3.fromRGB(%d, %d, %d), shape = '%s', anchored = %s },",
+				pos.X, pos.Y, pos.Z, sz.X, sz.Y, sz.Z, r, g, b, shapeStr, tostring(p.Anchored)
+			))
+		end
+	end
+
+	table.insert(lines, "}")
+	table.insert(lines, "for _, item in ipairs(items) do")
+	table.insert(lines, "\tlocal part = Instance.new('Part')")
+	table.insert(lines, "\tpart.Position = item.pos")
+	table.insert(lines, "\tpart.Size = item.size")
+	table.insert(lines, "\tpart.Color = item.color")
+	table.insert(lines, "\tpart.Anchored = item.anchored")
+	table.insert(lines, "\tpart.Material = Enum.Material.SmoothPlastic")
+	table.insert(lines, "\tif item.shape == 'Ball' then part.Shape = Enum.PartType.Ball")
+	table.insert(lines, "\telseif item.shape == 'Cylinder' then part.Shape = Enum.PartType.Cylinder end")
+	table.insert(lines, "\tpart.Parent = folder")
+	table.insert(lines, "end")
+	return table.concat(lines, "\n")
+end
+
+-- GUI
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "MiniStudioGui"
+screenGui.ResetOnSpawn = false
+pcall(function() screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling end)
+screenGui.Parent = getGuiParent()
+
+local frame = Instance.new("Frame")
+frame.Size = UDim2.fromOffset(336, 336)
+frame.Position = UDim2.fromScale(0.02, 0.22)
+frame.BackgroundColor3 = Color3.fromRGB(20, 23, 30)
+frame.BorderSizePixel = 0
+frame.Active = true
+frame.Draggable = true
+frame.Parent = screenGui
+Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 10)
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -16, 0, 24)
+title.Position = UDim2.fromOffset(8, 6)
+title.BackgroundTransparency = 1
+title.Text = "Mini Studio + Debug HUD"
+title.TextColor3 = Color3.fromRGB(240, 245, 255)
+title.Font = Enum.Font.GothamBold
+title.TextSize = 14
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Parent = frame
+
+local infoLabel = Instance.new("TextLabel")
+infoLabel.Size = UDim2.new(1, -16, 0, 108)
+infoLabel.Position = UDim2.fromOffset(8, 32)
+infoLabel.BackgroundColor3 = Color3.fromRGB(30, 34, 44)
+infoLabel.TextColor3 = Color3.fromRGB(215, 224, 238)
+infoLabel.Font = Enum.Font.Code
+infoLabel.TextSize = 11.5
+infoLabel.TextXAlignment = Enum.TextXAlignment.Left
+infoLabel.TextYAlignment = Enum.TextYAlignment.Top
+infoLabel.Parent = frame
+Instance.new("UICorner", infoLabel).CornerRadius = UDim.new(0, 7)
+Instance.new("UIPadding", infoLabel).PaddingLeft = UDim.new(0, 8)
+infoLabel:FindFirstChildOfClass("UIPadding").PaddingTop = UDim.new(0, 6)
+
+local function makeBtn(text, x, y, w, h, bg)
+	local b = Instance.new("TextButton")
+	b.Size = UDim2.fromOffset(w, h)
+	b.Position = UDim2.fromOffset(x, y)
+	b.BackgroundColor3 = bg or Color3.fromRGB(40, 46, 60)
+	b.TextColor3 = Color3.fromRGB(242, 246, 255)
+	b.Font = Enum.Font.GothamMedium
+	b.TextSize = 11.5
+	b.Text = text
+	b.BorderSizePixel = 0
+	b.Parent = frame
+	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 6)
+	return b
+end
+
+local placeBtn   = makeBtn("Place (B)", 8, 148, 104, 26)
+local selectBtn  = makeBtn("Select (V)", 116, 148, 104, 26)
+local delBtn     = makeBtn("Delete (X)", 224, 148, 104, 26)
+
+local rotBtn     = makeBtn("Rotate (R)", 8, 180, 78, 26)
+local scaleUpBtn = makeBtn("Scale +", 90, 180, 78, 26)
+local dupBtn     = makeBtn("Clone (G)", 172, 180, 78, 26)
+local ancBtn     = makeBtn("Anchor: ON", 254, 180, 74, 26)
+
+local shapeBtn   = makeBtn("Shape: Block", 8, 212, 108, 26)
+local colorBtn   = makeBtn("Color", 120, 212, 104, 26)
+local snapBtn    = makeBtn("Snap: 4", 228, 212, 100, 26)
+
+local saveTpBtn  = makeBtn("Save (1)", 8, 244, 78, 26)
+local tpBtn      = makeBtn("TP (2)", 90, 244, 78, 26)
+local undoBtn    = makeBtn("Undo (Z)", 172, 244, 78, 26)
+local copyBtn    = makeBtn("Copy XYZ", 254, 244, 74, 26)
+
+local exportBtn  = makeBtn("Export Studio Lua", 8, 276, 214, 26, Color3.fromRGB(46, 98, 152))
+local closeBtn   = makeBtn("Kapat", 226, 276, 102, 26, Color3.fromRGB(115, 45, 55))
+
+local function refreshModeButtons()
+	placeBtn.BackgroundColor3  = (mode == "Place")  and Color3.fromRGB(46, 125, 92)  or Color3.fromRGB(40, 46, 60)
+	selectBtn.BackgroundColor3 = (mode == "Select") and Color3.fromRGB(58, 108, 178) or Color3.fromRGB(40, 46, 60)
+	delBtn.BackgroundColor3    = (mode == "Delete") and Color3.fromRGB(165, 55, 65)  or Color3.fromRGB(40, 46, 60)
+	if mode ~= "Place" then ghostPart.Parent = nil end
+end
+
+local function setMode(newMode)
+	mode = (mode == newMode) and "None" or newMode
+	refreshModeButtons()
+end
+
+local function placePart()
+	local hit = getRaycast(true)
+	if not hit then return end
+	local pos = snapVec(hit.Position + (hit.Normal * (snapSize * 0.5)), snapSize)
+	local p = Instance.new("Part")
+	p.Name = "StudioPart_" .. tostring(#placedParts + 1)
+	p.Size = Vector3.new(snapSize, snapSize, snapSize)
+	p.CFrame = CFrame.new(pos) * CFrame.Angles(0, math.rad(currentYaw), 0)
+	p.Anchored = defaultAnchored
+	p.Material = currentMaterial
+	p.Color = currentColor
+	syncShapeToPart(p)
+	p.Parent = Workspace
+	table.insert(placedParts, p)
+	setSelected(p)
+end
+
+local function rotateSelected()
+	if not selectedPart or not selectedPart.Parent then return end
+	selectedPart.CFrame = selectedPart.CFrame * CFrame.Angles(0, math.rad(rotStepDeg), 0)
+end
+
+local function scaleSelected()
+	if not selectedPart or not selectedPart.Parent then return end
+	local nextSize = selectedPart.Size + Vector3.new(snapSize, snapSize, snapSize)
+	if nextSize.X > 32 then nextSize = Vector3.new(snapSize, snapSize, snapSize) end
+	selectedPart.Size = nextSize
+end
+
+local function cloneSelected()
+	if not selectedPart or not selectedPart.Parent then return end
+	local copy = selectedPart:Clone()
+	copy.Name = "StudioPart_" .. tostring(#placedParts + 1)
+	copy.CFrame = selectedPart.CFrame + Vector3.new(snapSize, 0, 0)
+	copy.Parent = Workspace
+	table.insert(placedParts, copy)
+	setSelected(copy)
+end
+
+local function deletePart(target)
+	if not isOwnedPart(target) then return end
+	for i = #placedParts, 1, -1 do
+		if placedParts[i] == target then table.remove(placedParts, i); break end
+	end
+	if selectedPart == target then setSelected(nil) end
+	pcall(function() target:Destroy() end)
+end
+
+local function undoLast()
+	for i = #placedParts, 1, -1 do
+		local p = placedParts[i]
+		if p and p.Parent then deletePart(p); return end
+	end
+end
+
+local lastCoordText = "0, 0, 0"
+
+placeBtn.MouseButton1Click:Connect(function() setMode("Place") end)
+selectBtn.MouseButton1Click:Connect(function() setMode("Select") end)
+delBtn.MouseButton1Click:Connect(function() setMode("Delete") end)
+rotBtn.MouseButton1Click:Connect(rotateSelected)
+scaleUpBtn.MouseButton1Click:Connect(scaleSelected)
+dupBtn.MouseButton1Click:Connect(cloneSelected)
+
+ancBtn.MouseButton1Click:Connect(function()
+	defaultAnchored = not defaultAnchored
+	ancBtn.Text = "Anchor: " .. (defaultAnchored and "ON" or "OFF")
+	if selectedPart and selectedPart.Parent then selectedPart.Anchored = defaultAnchored end
+end)
+
+shapeBtn.MouseButton1Click:Connect(function()
+	currentShape = (currentShape == "Block") and "Ball" or ((currentShape == "Ball") and "Cylinder" or "Block")
+	shapeBtn.Text = "Shape: " .. currentShape
+end)
+
+colorBtn.MouseButton1Click:Connect(function()
+	paletteIndex = (paletteIndex % #PALETTE) + 1
+	currentColor = PALETTE[paletteIndex]
+	if selectedPart and selectedPart.Parent then selectedPart.Color = currentColor end
+end)
+
+snapBtn.MouseButton1Click:Connect(function()
+	snapSize = (snapSize == 1) and 2 or ((snapSize == 2) and 4 or ((snapSize == 4) and 8 or 1))
+	snapBtn.Text = "Snap: " .. tostring(snapSize)
+end)
+
+saveTpBtn.MouseButton1Click:Connect(function()
+	local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+	if hrp then savedCheckpoint = hrp.CFrame end
+end)
+
+tpBtn.MouseButton1Click:Connect(function()
+	local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+	if savedCheckpoint and hrp then hrp.CFrame = savedCheckpoint + Vector3.new(0, 2, 0) end
+end)
+
+undoBtn.MouseButton1Click:Connect(undoLast)
+
+copyBtn.MouseButton1Click:Connect(function()
+	if type(setclipboard) == "function" then
+		pcall(setclipboard, lastCoordText)
+		copyBtn.Text = "Copied!"
+		task.delay(1, function() if copyBtn and copyBtn.Parent then copyBtn.Text = "Copy XYZ" end end)
+	end
+end)
+
+exportBtn.MouseButton1Click:Connect(function()
+	local code = buildStudioExportCode()
+	if type(setclipboard) == "function" then
+		pcall(setclipboard, code)
+		exportBtn.Text = "Exported (" .. tostring(#placedParts) .. " part)!"
+	else
+		warn(code)
+		exportBtn.Text = "Output'a yazildi!"
+	end
+	task.delay(1.4, function()
+		if exportBtn and exportBtn.Parent then exportBtn.Text = "Export Studio Lua" end
+	end)
+end)
+
+table.insert(connections, UserInputService.InputBegan:Connect(function(input, gp)
+	if gp or UserInputService:GetFocusedTextBox() then return end
+	if input.KeyCode == Enum.KeyCode.B then setMode("Place")
+	elseif input.KeyCode == Enum.KeyCode.V then setMode("Select")
+	elseif input.KeyCode == Enum.KeyCode.X then setMode("Delete")
+	elseif input.KeyCode == Enum.KeyCode.R then rotateSelected()
+	elseif input.KeyCode == Enum.KeyCode.G then cloneSelected()
+	elseif input.KeyCode == Enum.KeyCode.Z then undoLast()
+	elseif input.KeyCode == Enum.KeyCode.One then
+		local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+		if hrp then savedCheckpoint = hrp.CFrame end
+	elseif input.KeyCode == Enum.KeyCode.Two then
+		local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+		if savedCheckpoint and hrp then hrp.CFrame = savedCheckpoint + Vector3.new(0, 2, 0) end
+	elseif input.UserInputType == Enum.UserInputType.MouseButton1 then
+		if mode == "Place" then placePart()
+		elseif mode == "Select" then
+			local hit = getRaycast(false)
+			setSelected(hit and hit.Instance)
+		elseif mode == "Delete" then
+			local hit = getRaycast(false)
+			if hit then deletePart(hit.Instance) end
+		end
+	end
+end))
+
+local fpsAccum, fpsFrames, currentFps = 0, 0, 60
+table.insert(connections, RunService.RenderStepped:Connect(function(dt)
+	fpsAccum += dt
+	fpsFrames += 1
+	if fpsAccum >= 0.4 then
+		currentFps = math.round(fpsFrames / fpsAccum)
+		fpsAccum, fpsFrames = 0, 0
+	end
+
+	if mode == "Place" then
+		local hit = getRaycast(true)
+		if hit then
+			ghostPart.Size = Vector3.new(snapSize, snapSize, snapSize)
+			ghostPart.Color = currentColor
+			syncShapeToPart(ghostPart)
+			ghostPart.CFrame = CFrame.new(snapVec(hit.Position + (hit.Normal * (snapSize * 0.5)), snapSize)) * CFrame.Angles(0, math.rad(currentYaw), 0)
+			ghostPart.Parent = Workspace
+		else
+			ghostPart.Parent = nil
+		end
+	else
+		ghostPart.Parent = nil
+	end
+
+	local char = LocalPlayer.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+
+	local xyz = "N/A"
+	if hrp then
+		local p = hrp.Position
+		lastCoordText = string.format("%.1f, %.1f, %.1f", p.X, p.Y, p.Z)
+		xyz = lastCoordText
+	end
+
+	local selName = selectedPart and selectedPart.Name or "-"
+	local rigName = hum and hum.RigType.Name or "-"
+	infoLabel.Text = string.format(
+		"XYZ: %s | FPS: %d | PlaceId: %d\nMode: %s | Rig: %s | Parts: %d\nSelected: %s | Snap: %d | CP: %s\nB: Place | V: Select | X: Del | R: Rot | G: Clone",
+		xyz, currentFps, game.PlaceId, mode, rigName, #placedParts, selName, snapSize, savedCheckpoint and "Yes" or "No"
+	)
+end))
+
+local cleanup
+cleanup = function()
+	for _, c in ipairs(connections) do pcall(function() c:Disconnect() end) end
+	table.clear(connections)
+	setSelected(nil)
+	for _, p in ipairs(placedParts) do
+		if p and p.Parent then pcall(function() p:Destroy() end) end
+	end
+	table.clear(placedParts)
+	pcall(function() ghostPart:Destroy() end)
+	pcall(function() selectionBox:Destroy() end)
+	pcall(function() screenGui:Destroy() end)
+end
+
+closeBtn.MouseButton1Click:Connect(cleanup)
+env.__MINI_STUDIO_CLEANUP = cleanup
