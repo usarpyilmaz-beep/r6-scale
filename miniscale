@@ -1,0 +1,342 @@
+-- R6 Boyut GUI (scalechanger - 0.05x / 6.00x - Şık GUI & Kayma Korumalı)
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local CoreGui = game:GetService("CoreGui")
+
+local LocalPlayer = Players.LocalPlayer
+local MIN_SCALE, MAX_SCALE = 0.05, 6.00
+local currentScale = 1.0
+
+local env = (type(getgenv) == "function" and select(1, pcall(getgenv)) and getgenv()) or _G
+if type(env.__R6_SCALE_GUI_CLEANUP) == "function" then
+	pcall(env.__R6_SCALE_GUI_CLEANUP)
+end
+
+local baseSizes, baseMeshes, baseJoints, baseWelds = {}, {}, {}, {}
+local baseHipHeight = nil
+local trackedChar = nil
+local capturingChar = false
+local connections = {}
+
+local function getGuiParent()
+	local ok, res = pcall(function() return gethui and gethui() end)
+	if ok and res then return res end
+	local testOk = pcall(function()
+		local f = Instance.new("Frame")
+		f.Parent = CoreGui
+		f:Destroy()
+	end)
+	if testOk then return CoreGui end
+	return LocalPlayer:WaitForChild("PlayerGui")
+end
+
+local function scaleCFramePos(cf, s)
+	return CFrame.fromMatrix(cf.Position * s, cf.XVector, cf.YVector, cf.ZVector)
+end
+
+local function captureRig(character)
+	table.clear(baseSizes)
+	table.clear(baseMeshes)
+	table.clear(baseJoints)
+	table.clear(baseWelds)
+	baseHipHeight = nil
+
+	local hum = character:FindFirstChildOfClass("Humanoid")
+	if hum then baseHipHeight = hum.HipHeight end
+
+	for _, obj in ipairs(character:GetDescendants()) do
+		if obj:IsA("BasePart") then
+			baseSizes[obj] = obj.Size
+		elseif obj:IsA("SpecialMesh") then
+			baseMeshes[obj] = obj.Scale
+		elseif obj:IsA("Motor6D") then
+			baseJoints[obj] = { C0 = obj.C0, C1 = obj.C1 }
+		elseif obj:IsA("Weld") and obj.Part0 and obj.Part1 then
+			if obj.Part0:IsDescendantOf(character) and obj.Part1:IsDescendantOf(character) then
+				baseWelds[obj] = { C0 = obj.C0, C1 = obj.C1 }
+			end
+		end
+	end
+end
+
+local function applyScale(character, scale)
+	for part, origSize in pairs(baseSizes) do
+		if part and part.Parent then
+			pcall(function() part.Size = origSize * scale end)
+		end
+	end
+	for mesh, origScale in pairs(baseMeshes) do
+		if mesh and mesh.Parent then
+			pcall(function() mesh.Scale = origScale * scale end)
+		end
+	end
+	for joint, d in pairs(baseJoints) do
+		if joint and joint.Parent then
+			pcall(function()
+				joint.C0 = scaleCFramePos(d.C0, scale)
+				joint.C1 = scaleCFramePos(d.C1, scale)
+			end)
+		end
+	end
+	for weld, d in pairs(baseWelds) do
+		if weld and weld.Parent then
+			pcall(function()
+				weld.C0 = scaleCFramePos(d.C0, scale)
+				weld.C1 = scaleCFramePos(d.C1, scale)
+			end)
+		end
+	end
+	local hum = character:FindFirstChildOfClass("Humanoid")
+	if hum and baseHipHeight and baseHipHeight > 0.05 then
+		pcall(function() hum.HipHeight = baseHipHeight * scale end)
+	end
+end
+
+local function setScale(val)
+	currentScale = math.clamp(math.floor(val * 100 + 0.5) / 100, MIN_SCALE, MAX_SCALE)
+	local char = LocalPlayer.Character
+	if not char then return end
+	if char ~= trackedChar or next(baseSizes) == nil then
+		trackedChar = char
+		captureRig(char)
+	end
+	applyScale(char, currentScale)
+end
+
+-- GUI
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "R6ScaleGui"
+screenGui.ResetOnSpawn = false
+screenGui.IgnoreGuiInset = true
+pcall(function() screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling end)
+screenGui.Parent = getGuiParent()
+
+local frame = Instance.new("Frame")
+frame.Size = UDim2.fromOffset(278, 174)
+frame.Position = UDim2.fromOffset(24, 220)
+frame.BackgroundColor3 = Color3.fromRGB(18, 21, 28)
+frame.BorderSizePixel = 0
+frame.Active = true
+frame.Parent = screenGui
+Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 14)
+
+local frameStroke = Instance.new("UIStroke")
+frameStroke.Color = Color3.fromRGB(72, 86, 114)
+frameStroke.Thickness = 1.2
+frameStroke.Transparency = 0.35
+frameStroke.Parent = frame
+
+local frameGrad = Instance.new("UIGradient")
+frameGrad.Color = ColorSequence.new({
+	ColorSequenceKeypoint.new(0, Color3.fromRGB(26, 31, 42)),
+	ColorSequenceKeypoint.new(1, Color3.fromRGB(15, 18, 24)),
+})
+frameGrad.Rotation = 90
+frameGrad.Parent = frame
+
+-- Başlık çubuğu (sadece buradan sürüklenir)
+local header = Instance.new("Frame")
+header.Size = UDim2.new(1, 0, 0, 38)
+header.BackgroundColor3 = Color3.fromRGB(28, 34, 46)
+header.BackgroundTransparency = 0.25
+header.BorderSizePixel = 0
+header.Parent = frame
+Instance.new("UICorner", header).CornerRadius = UDim.new(0, 14)
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -66, 1, 0)
+title.Position = UDim2.fromOffset(14, 0)
+title.BackgroundTransparency = 1
+title.Text = "R6 Boyut: 1.00x"
+title.TextColor3 = Color3.fromRGB(242, 246, 255)
+title.Font = Enum.Font.GothamBold
+title.TextSize = 14
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Parent = header
+
+local badge = Instance.new("TextLabel")
+badge.Size = UDim2.fromOffset(44, 20)
+badge.Position = UDim2.new(1, -54, 0.5, -10)
+badge.BackgroundColor3 = Color3.fromRGB(45, 78, 122)
+badge.TextColor3 = Color3.fromRGB(196, 224, 255)
+badge.Font = Enum.Font.GothamBold
+badge.TextSize = 10
+badge.Text = "R6"
+badge.Parent = header
+Instance.new("UICorner", badge).CornerRadius = UDim.new(1, 0)
+
+-- Kaydırıcı alanı
+local trackBg = Instance.new("Frame")
+trackBg.Size = UDim2.new(1, -28, 0, 14)
+trackBg.Position = UDim2.fromOffset(14, 56)
+trackBg.BackgroundColor3 = Color3.fromRGB(42, 48, 62)
+trackBg.BorderSizePixel = 0
+trackBg.Parent = frame
+Instance.new("UICorner", trackBg).CornerRadius = UDim.new(1, 0)
+
+local fill = Instance.new("Frame")
+fill.Size = UDim2.fromScale(0.16, 1)
+fill.BackgroundColor3 = Color3.fromRGB(88, 166, 255)
+fill.BorderSizePixel = 0
+fill.Parent = trackBg
+Instance.new("UICorner", fill).CornerRadius = UDim.new(1, 0)
+
+local fillGrad = Instance.new("UIGradient")
+fillGrad.Color = ColorSequence.new(Color3.fromRGB(76, 198, 255), Color3.fromRGB(115, 110, 255))
+fillGrad.Parent = fill
+
+local knob = Instance.new("Frame")
+knob.Size = UDim2.fromOffset(20, 20)
+knob.AnchorPoint = Vector2.new(0.5, 0.5)
+knob.Position = UDim2.new(0.16, 0, 0.5, 0)
+knob.BackgroundColor3 = Color3.fromRGB(250, 252, 255)
+knob.BorderSizePixel = 0
+knob.Parent = trackBg
+Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
+
+local knobStroke = Instance.new("UIStroke")
+knobStroke.Color = Color3.fromRGB(88, 166, 255)
+knobStroke.Thickness = 2
+knobStroke.Parent = knob
+
+local function makeBtn(text, xPos, yPos, w, accent)
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.fromOffset(w, 34)
+	btn.Position = UDim2.fromOffset(xPos, yPos)
+	btn.BackgroundColor3 = accent or Color3.fromRGB(34, 40, 54)
+	btn.TextColor3 = Color3.fromRGB(242, 246, 255)
+	btn.Font = Enum.Font.GothamMedium
+	btn.TextSize = 12.5
+	btn.Text = text
+	btn.BorderSizePixel = 0
+	btn.AutoButtonColor = true
+	btn.Parent = frame
+	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 8)
+
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = Color3.fromRGB(90, 106, 136)
+	stroke.Thickness = 1
+	stroke.Transparency = 0.55
+	stroke.Parent = btn
+	return btn
+end
+
+local shrinkBtn = makeBtn("-0.25", 14, 86, 80)
+local resetBtn  = makeBtn("1.00x", 99, 86, 80)
+local growBtn   = makeBtn("+0.50", 184, 86, 80)
+local offBtn    = makeBtn("Kapat ve Sıfırla", 14, 128, 250, Color3.fromRGB(96, 36, 48))
+
+local function syncGui()
+	local alpha = math.clamp((currentScale - MIN_SCALE) / (MAX_SCALE - MIN_SCALE), 0, 1)
+	fill.Size = UDim2.fromScale(alpha, 1)
+	knob.Position = UDim2.new(alpha, 0, 0.5, 0)
+	title.Text = string.format("R6 Boyut: %.2fx", currentScale)
+end
+
+-- Sınır korumalı sürükleme (ekran dışına kaymayı engeller)
+local draggingFrame = false
+local dragStartMouse = Vector2.zero
+local dragStartPos = Vector2.zero
+
+local function clampFrameToViewport(pos)
+	local cam = workspace.CurrentCamera
+	local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+	local pad = 8
+	local maxX = math.max(pad, vp.X - frame.AbsoluteSize.X - pad)
+	local maxY = math.max(pad, vp.Y - frame.AbsoluteSize.Y - pad)
+	return UDim2.fromOffset(
+		math.clamp(pos.X, pad, maxX),
+		math.clamp(pos.Y, pad, maxY)
+	)
+end
+
+table.insert(connections, header.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		draggingFrame = true
+		dragStartMouse = Vector2.new(input.Position.X, input.Position.Y)
+		dragStartPos = Vector2.new(frame.AbsolutePosition.X, frame.AbsolutePosition.Y)
+	end
+end))
+
+-- Kaydırıcı sürükleme
+local draggingSlider = false
+local function updateFromInput(input)
+	local relX = (input.Position.X - trackBg.AbsolutePosition.X) / math.max(1, trackBg.AbsoluteSize.X)
+	setScale(MIN_SCALE + math.clamp(relX, 0, 1) * (MAX_SCALE - MIN_SCALE))
+	syncGui()
+end
+
+table.insert(connections, trackBg.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		draggingSlider = true
+		updateFromInput(input)
+	end
+end))
+
+table.insert(connections, UserInputService.InputChanged:Connect(function(input)
+	if input.UserInputType ~= Enum.UserInputType.MouseMovement and input.UserInputType ~= Enum.UserInputType.Touch then
+		return
+	end
+	if draggingFrame then
+		local delta = Vector2.new(input.Position.X, input.Position.Y) - dragStartMouse
+		frame.Position = clampFrameToViewport(dragStartPos + delta)
+	elseif draggingSlider then
+		updateFromInput(input)
+	end
+end))
+
+table.insert(connections, UserInputService.InputEnded:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		draggingFrame = false
+		draggingSlider = false
+	end
+end))
+
+table.insert(connections, shrinkBtn.MouseButton1Click:Connect(function() setScale(currentScale - 0.25); syncGui() end))
+table.insert(connections, resetBtn.MouseButton1Click:Connect(function() setScale(1.00); syncGui() end))
+table.insert(connections, growBtn.MouseButton1Click:Connect(function() setScale(currentScale + 0.50); syncGui() end))
+
+local cleanup
+cleanup = function()
+	currentScale = 1.0
+	draggingFrame = false
+	draggingSlider = false
+	for _, c in ipairs(connections) do pcall(function() c:Disconnect() end) end
+	table.clear(connections)
+	if LocalPlayer.Character then applyScale(LocalPlayer.Character, 1.0) end
+	pcall(function() screenGui:Destroy() end)
+end
+
+table.insert(connections, offBtn.MouseButton1Click:Connect(cleanup))
+env.__R6_SCALE_GUI_CLEANUP = cleanup
+
+-- Karakter değişince kaymasız yakalama (Heartbeat içinde bekleme yok)
+table.insert(connections, LocalPlayer.CharacterAdded:Connect(function(newChar)
+	trackedChar = newChar
+	capturingChar = true
+	task.delay(0.15, function()
+		if LocalPlayer.Character == newChar and currentScale ~= 1.0 then
+			captureRig(newChar)
+			applyScale(newChar, currentScale)
+		end
+		capturingChar = false
+	end)
+end))
+
+table.insert(connections, RunService.Heartbeat:Connect(function()
+	if currentScale == 1.0 or capturingChar then return end
+	local char = LocalPlayer.Character
+	if not char then return end
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	if not hum or hum.Health <= 0 then return end
+
+	if char ~= trackedChar then
+		trackedChar = char
+		captureRig(char)
+	end
+	applyScale(char, currentScale)
+end))
+
+frame.Position = clampFrameToViewport(frame.Position)
+syncGui()
