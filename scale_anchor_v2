@@ -1,0 +1,206 @@
+-- Scale Anchor v2 GUI (scale_anchor_v2 - Sert Anchor Kilidi + İlk Part Morph Kilidi + Ağırlık Bağlama)
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local CoreGui = game:GetService("CoreGui")
+
+local LocalPlayer = Players.LocalPlayer
+if not LocalPlayer then
+	Players:GetPropertyChangedSignal("LocalPlayer"):Wait()
+	LocalPlayer = Players.LocalPlayer
+end
+
+local MIN_SCALE, MAX_SCALE = 0.1, 6.00
+local MIN_FOV, MAX_FOV = 40, 120
+local currentScale = 1.0
+local lastAppliedScale = -1
+local moveScaleEnabled = true
+local autoApplyEnabled = true
+local fovEnabled = true
+local stickEnabled = false
+local massLinkEnabled = true
+local morphEnabled = false
+local morphLocked = false
+local coordEnabled = true
+local isRespawning = false
+
+local env = (type(getgenv) == "function" and select(1, pcall(getgenv)) and getgenv()) or _G
+if type(env.__SCALE_ANCHOR_V1_CLEANUP) == "function" then
+	pcall(env.__SCALE_ANCHOR_V1_CLEANUP)
+end
+if type(env.__SCALE_ANCHOR_V2_CLEANUP) == "function" then
+	pcall(env.__SCALE_ANCHOR_V2_CLEANUP)
+end
+
+local baseSizes, baseMeshes, baseJoints, baseWelds = {}, {}, {}, {}
+local baseVisuals = {}
+local baseHipHeight = nil
+local baseWalkSpeed = 16
+local baseJumpPower = 50
+local baseJumpHeight = 7.2
+local baseFov = 70
+local targetFov = 70
+local trackedChar = nil
+local connections = {}
+
+-- Anchor ve morph durumu
+local anchoredPart = nil
+local stuckWeld = nil
+local savedPartCollide = nil
+local morphedTargetPart = nil
+
+local function getGuiParent()
+	local ok, res = pcall(function() return gethui and gethui() end)
+	if ok and res then return res end
+	local testOk = pcall(function()
+		local f = Instance.new("Frame")
+		f.Parent = CoreGui
+		f:Destroy()
+	end)
+	if testOk then return CoreGui end
+	return LocalPlayer:WaitForChild("PlayerGui")
+end
+
+local function scaleCFramePos(cf, s)
+	return CFrame.fromMatrix(cf.Position * s, cf.XVector, cf.YVector, cf.ZVector)
+end
+
+local function getAnchoredMassFactor(part)
+	if not part or not part.Parent then return 1.0 end
+	local mass = 0
+	pcall(function() mass = part.AssemblyMass end)
+	if mass <= 0 then return 1.0 end
+	return math.clamp((mass / 120) ^ 0.35, 0.55, 2.6)
+end
+
+local function clearStick(resetAnchor)
+	if stuckWeld then
+		pcall(function() stuckWeld:Destroy() end)
+		stuckWeld = nil
+	end
+	if anchoredPart and anchoredPart.Parent and savedPartCollide ~= nil then
+		pcall(function() anchoredPart.CanCollide = savedPartCollide end)
+	end
+	if resetAnchor then
+		anchoredPart = nil
+		savedPartCollide = nil
+	end
+end
+
+local function findTargetPart(character)
+	local hrp = character and character:FindFirstChild("HumanoidRootPart")
+	if not hrp then return nil end
+
+	local rayParams = RaycastParams.new()
+	rayParams.FilterType = Enum.RaycastFilterType.Exclude
+	rayParams.FilterDescendantsInstances = { character }
+
+	local rayLen = math.max(3.5, hrp.Size.Y * 3.0)
+	local hit = workspace:Raycast(hrp.Position, Vector3.new(0, -rayLen, 0), rayParams)
+	if hit and hit.Instance and hit.Instance:IsA("BasePart") then
+		return hit.Instance
+	end
+
+	for _, part in ipairs(hrp:GetTouchingParts()) do
+		if part:IsA("BasePart") and not part:IsDescendantOf(character) then
+			return part
+		end
+	end
+	return nil
+end
+
+local function attachToAnchor(character, part)
+	local hrp = character and character:FindFirstChild("HumanoidRootPart")
+	if not hrp then return false end
+
+	if anchoredPart and not anchoredPart.Parent then
+		clearStick(true)
+	end
+
+	if anchoredPart == nil then
+		if not part or not part.Parent or part:IsDescendantOf(character) then
+			return false
+		end
+		anchoredPart = part
+		pcall(function()
+			savedPartCollide = part.CanCollide
+			part.CanCollide = true
+		end)
+	else
+		part = anchoredPart
+		pcall(function() part.CanCollide = true end)
+	end
+
+	if not stuckWeld or not stuckWeld.Parent then
+		local weld = Instance.new("WeldConstraint")
+		weld.Name = "ScaleAnchorV2StickWeld"
+		weld.Part0 = hrp
+		weld.Part1 = part
+		weld.Parent = hrp
+		stuckWeld = weld
+	end
+	return true
+end
+
+local function getHoveredPart(character)
+	local cam = workspace.CurrentCamera
+	if not cam then return nil end
+	local mousePos = UserInputService:GetMouseLocation()
+	local ray = cam:ViewportPointToRay(mousePos.X, mousePos.Y)
+
+	local rayParams = RaycastParams.new()
+	rayParams.FilterType = Enum.RaycastFilterType.Exclude
+	if character then
+		rayParams.FilterDescendantsInstances = { character }
+	end
+
+	local result = workspace:Raycast(ray.Origin, ray.Direction * 350, rayParams)
+	if result and result.Instance and result.Instance:IsA("BasePart") then
+		return result.Instance
+	end
+	return nil
+end
+
+local function restoreCharacterVisuals(character)
+	morphedTargetPart = nil
+	morphLocked = false
+	if not character then return end
+	for part, info in pairs(baseVisuals) do
+		if part and part.Parent then
+			pcall(function()
+				part.Size = info.Size
+				part.Color = info.Color
+				part.Material = info.Material
+				part.Transparency = info.Transparency
+				part.Shape = info.Shape
+			end)
+		end
+	end
+	for _, obj in ipairs(character:GetDescendants()) do
+		if obj:IsA("SpecialMesh") and obj.Name == "ScaleAnchorMorphMesh" then
+			pcall(function() obj:Destroy() end)
+		end
+	end
+end
+
+local function morphIntoPart(character, targetPart)
+	if not character or not targetPart or not targetPart.Parent or targetPart:IsDescendantOf(character) then
+		return false
+	end
+	morphedTargetPart = targetPart
+	morphLocked = true
+
+	local torso = character:FindFirstChild("UpperTorso") or character:FindFirstChild("Torso") or character:FindFirstChild("HumanoidRootPart")
+	local hrp = character:FindFirstChild("HumanoidRootPart")
+	if not torso then return false end
+
+	pcall(function()
+		local clampedSize = Vector3.new(
+			math.clamp(targetPart.Size.X, 0.5, 18),
+			math.clamp(targetPart.Size.Y, 0.5, 18),
+			math.clamp(targetPart.Size.Z, 0.5, 18)
+		)
+		torso.Size = clampedSize
+		torso.Color = targetPart.Color
+		torso.Material = targetPart.Material
+		torso.
