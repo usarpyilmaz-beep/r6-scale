@@ -1,0 +1,793 @@
+-- Scaler_put (Scale Only + Useful EXTRA Character Features + Weapon)
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local CoreGui = game:GetService("CoreGui")
+
+local LocalPlayer = Players.LocalPlayer
+if not LocalPlayer then
+	Players:GetPropertyChangedSignal("LocalPlayer"):Wait()
+	LocalPlayer = Players.LocalPlayer
+end
+
+local env = (type(getgenv) == "function" and select(1, pcall(getgenv)) and getgenv()) or _G
+for _, k in ipairs({
+	"__RIG_MORPH_HUB_CLEANUP",
+	"__SCALE_ANCHOR_V1_CLEANUP",
+	"__SCALE_ANCHOR_V2_CLEANUP",
+	"__ANCHOR_DRIFT_V3_CLEANUP",
+	"__WELD_ORBIT_V4_CLEANUP",
+	"__AXIS_DRIFT_V5_CLEANUP",
+	"__ANCHORMATIC_HUMAN_CLEANUP",
+	"__ANCHOR_FLAT_CLEANUP",
+	"__RIG_PULSE_V6_CLEANUP",
+	"__RIG_PULSE_V6_UI_CLEANUP",
+	"__RIG_PULSE_SCALER_CLEANUP",
+	"__SCALER_EDITOR_CLEANUP",
+	"__SCALER_PUT_CLEANUP",
+}) do
+	if type(env[k]) == "function" then
+		pcall(env[k])
+	end
+end
+
+local function getGuiParent()
+	local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+	if pg then return pg end
+	if type(gethui) == "function" then
+		local ok, hui = pcall(gethui)
+		if ok and hui then return hui end
+	end
+	local okCore = pcall(function()
+		local f = Instance.new("Folder")
+		f.Parent = CoreGui
+		f:Destroy()
+	end)
+	if okCore then return CoreGui end
+	return LocalPlayer:WaitForChild("PlayerGui", 5) or CoreGui
+end
+
+local MIN_SCALE, MAX_SCALE = 0.1, 6.00
+local SOUND_ASSET_ID = "" -- Buraya kendi "paaaaaaaaaaaaaaaat" SoundId'ni yaz (örn. "rbxassetid://123456789")
+
+local currentScale = 1.0
+local lastAppliedScale = -1
+local moveScaleEnabled = true
+local autoApplyEnabled = true
+local korbloxEnabled = false
+local headlessEnabled = false
+local noclipEnabled = false
+local spinEnabled = false
+local gunEnabled = false
+local isRespawning = false
+local lastShotTime = 0
+local recoilOffset = 0
+
+local baseSizes, baseMeshes, baseJoints, baseWelds = {}, {}, {}, {}
+local savedLegVisuals = {}
+local savedHeadVisuals = {}
+local savedCollideParts = {}
+local savedArmJointC0 = nil
+local gunModel, gunMuzzle, gunLight, gunSound = nil, nil, nil, nil
+local baseHipHeight, baseWalkSpeed, baseJumpPower, baseJumpHeight = nil, 16, 50, 7.2
+local trackedChar = nil
+local connections = {}
+
+local function scaleCFramePos(cf, s)
+	return CFrame.fromMatrix(cf.Position * s, cf.XVector, cf.YVector, cf.ZVector)
+end
+
+local function captureRig(character)
+	table.clear(baseSizes); table.clear(baseMeshes); table.clear(baseJoints); table.clear(baseWelds)
+	lastAppliedScale = -1
+	local hum = character:FindFirstChildOfClass("Humanoid")
+	if hum then
+		baseHipHeight = hum.HipHeight
+		baseWalkSpeed = hum.WalkSpeed > 0 and hum.WalkSpeed or 16
+		baseJumpPower = hum.JumpPower > 0 and hum.JumpPower or 50
+		baseJumpHeight = hum.JumpHeight > 0 and hum.JumpHeight or 7.2
+	end
+	for _, obj in ipairs(character:GetDescendants()) do
+		if obj:IsA("BasePart") and not obj:IsDescendantOf(gunModel or workspace) then
+			baseSizes[obj] = obj.Size
+		elseif obj:IsA("SpecialMesh") and obj.Name ~= "ScalerPutKorbloxMesh" then
+			baseMeshes[obj] = obj.Scale
+		elseif obj:IsA("Motor6D") then
+			baseJoints[obj] = { C0 = obj.C0, C1 = obj.C1 }
+		elseif obj:IsA("Weld") and obj.Part0 and obj.Part1 and obj.Part0:IsDescendantOf(character) and obj.Part1:IsDescendantOf(character) then
+			baseWelds[obj] = { C0 = obj.C0, C1 = obj.C1 }
+		end
+	end
+end
+
+local function repairJoints(character, scale)
+	for j, d in pairs(baseJoints) do
+		if j and j.Parent then
+			pcall(function() j.C0 = scaleCFramePos(d.C0, scale); j.C1 = scaleCFramePos(d.C1, scale) end)
+		end
+	end
+	for w, d in pairs(baseWelds) do
+		if w and w.Parent then
+			pcall(function() w.C0 = scaleCFramePos(d.C0, scale); w.C1 = scaleCFramePos(d.C1, scale) end)
+		end
+	end
+end
+
+local function applyScale(character, scale, force)
+	scale = math.clamp(scale, MIN_SCALE, MAX_SCALE)
+	if not force and math.abs(scale - lastAppliedScale) < 0.001 then return end
+	lastAppliedScale = scale
+
+	for part, origSize in pairs(baseSizes) do
+		if part and part.Parent then
+			pcall(function()
+				part.Size = origSize * scale
+				if part.Name == "HumanoidRootPart" then part.CanCollide = false end
+			end)
+		end
+	end
+	for mesh, origScale in pairs(baseMeshes) do
+		if mesh and mesh.Parent then
+			pcall(function() mesh.Scale = origScale * scale end)
+		end
+	end
+	repairJoints(character, scale)
+
+	local hum = character:FindFirstChildOfClass("Humanoid")
+	if hum then
+		if scale == 1.0 then
+			pcall(function()
+				if baseHipHeight then hum.HipHeight = baseHipHeight end
+				hum.WalkSpeed = baseWalkSpeed
+				if hum.UseJumpPower then hum.JumpPower = baseJumpPower else hum.JumpHeight = baseJumpHeight end
+			end)
+		else
+			if hum.RigType == Enum.HumanoidRigType.R15 and baseHipHeight and baseHipHeight > 0.05 then
+				pcall(function() hum.HipHeight = math.max(0.15, baseHipHeight * scale) end)
+			end
+			if moveScaleEnabled then
+				local sf = math.clamp(0.55 + scale * 0.45, 0.35, 2.2)
+				local jf = math.clamp(scale, 0.3, 2.0)
+				pcall(function()
+					hum.WalkSpeed = baseWalkSpeed * sf
+					if hum.UseJumpPower then hum.JumpPower = baseJumpPower * jf else hum.JumpHeight = baseJumpHeight * jf end
+				end)
+			end
+		end
+	end
+end
+
+local function getKorbloxParts(character)
+	local parts = {}
+	if not character then return parts end
+	for _, name in ipairs({ "Right Leg", "RightLowerLeg", "RightFoot" }) do
+		local p = character:FindFirstChild(name)
+		if p and p:IsA("BasePart") then table.insert(parts, p) end
+	end
+	return parts
+end
+
+local function setKorbloxFoot(character, enabled)
+	if not character then return end
+	local parts = getKorbloxParts(character)
+	if enabled then
+		for _, p in ipairs(parts) do
+			if not savedLegVisuals[p] then
+				savedLegVisuals[p] = {
+					Transparency = p.Transparency,
+					LocalTransparencyModifier = p.LocalTransparencyModifier,
+				}
+			end
+			pcall(function()
+				p.Transparency = 1
+				p.LocalTransparencyModifier = 1
+				for _, child in ipairs(p:GetChildren()) do
+					if child:IsA("Decal") or child:IsA("Texture") then
+						child.Transparency = 1
+					end
+				end
+			end)
+		end
+		local foot = character:FindFirstChild("RightFoot") or character:FindFirstChild("Right Leg")
+		if foot and foot:IsA("BasePart") and not foot:FindFirstChild("ScalerPutKorbloxMesh") then
+			pcall(function()
+				local proxy = Instance.new("Part")
+				proxy.Name = "ScalerPutKorbloxMesh"
+				proxy.Size = Vector3.new(0.85, 0.45, 1.35)
+				proxy.Color = Color3.fromRGB(28, 28, 32)
+				proxy.Material = Enum.Material.SmoothPlastic
+				proxy.CanCollide = false
+				proxy.Massless = true
+				proxy.Parent = foot
+
+				local weld = Instance.new("WeldConstraint")
+				weld.Part0 = foot
+				weld.Part1 = proxy
+				weld.Parent = proxy
+				proxy.CFrame = foot.CFrame * CFrame.new(0, -foot.Size.Y * 0.42, -0.15)
+			end)
+		end
+	else
+		for p, info in pairs(savedLegVisuals) do
+			if p and p.Parent then
+				pcall(function()
+					p.Transparency = info.Transparency
+					p.LocalTransparencyModifier = info.LocalTransparencyModifier
+					for _, child in ipairs(p:GetChildren()) do
+						if child:IsA("Decal") or child:IsA("Texture") then
+							child.Transparency = 0
+						end
+					end
+				end)
+			end
+		end
+		table.clear(savedLegVisuals)
+		for _, obj in ipairs(character:GetDescendants()) do
+			if obj.Name == "ScalerPutKorbloxMesh" then
+				pcall(function() obj:Destroy() end)
+			end
+		end
+	end
+end
+
+local function setHeadless(character, enabled)
+	if not character then return end
+	local head = character:FindFirstChild("Head")
+	if not head or not head:IsA("BasePart") then return end
+	if enabled then
+		if not savedHeadVisuals[head] then
+			savedHeadVisuals[head] = {
+				Transparency = head.Transparency,
+				LocalTransparencyModifier = head.LocalTransparencyModifier,
+			}
+		end
+		pcall(function()
+			head.Transparency = 1
+			head.LocalTransparencyModifier = 1
+			for _, child in ipairs(head:GetDescendants()) do
+				if child:IsA("Decal") or child:IsA("Texture") then
+					child.Transparency = 1
+				end
+			end
+		end)
+	else
+		local info = savedHeadVisuals[head]
+		if info then
+			pcall(function()
+				head.Transparency = info.Transparency
+				head.LocalTransparencyModifier = info.LocalTransparencyModifier
+				for _, child in ipairs(head:GetDescendants()) do
+					if child:IsA("Decal") or child:IsA("Texture") then
+						child.Transparency = 0
+					end
+				end
+			end)
+			savedHeadVisuals[head] = nil
+		end
+	end
+end
+
+local function applyNoclip(character, enabled)
+	if not character then return end
+	if enabled then
+		for _, p in ipairs(character:GetDescendants()) do
+			if p:IsA("BasePart") and p.Name ~= "HumanoidRootPart" and not (gunModel and p:IsDescendantOf(gunModel)) then
+				if savedCollideParts[p] == nil then
+					savedCollideParts[p] = p.CanCollide
+				end
+				pcall(function() p.CanCollide = false end)
+			end
+		end
+	else
+		for p, oldCollide in pairs(savedCollideParts) do
+			if p and p.Parent then
+				pcall(function() p.CanCollide = oldCollide end)
+			end
+		end
+		table.clear(savedCollideParts)
+	end
+end
+
+local function getRightArm(character)
+	if not character then return nil end
+	return character:FindFirstChild("RightHand") or character:FindFirstChild("Right Arm")
+end
+
+local function getRightShoulder(character)
+	if not character then return nil end
+	local torso = character:FindFirstChild("Torso") or character:FindFirstChild("UpperTorso")
+	if not torso then return nil end
+	for _, name in ipairs({ "Right Shoulder", "RightShoulder" }) do
+		local j = torso:FindFirstChild(name, true)
+		if j and j:IsA("Motor6D") then return j end
+	end
+	return nil
+end
+
+local function destroyGun()
+	if gunModel then
+		pcall(function() gunModel:Destroy() end)
+	end
+	gunModel, gunMuzzle, gunLight, gunSound = nil, nil, nil, nil
+	if savedArmJointC0 then
+		local shoulder = getRightShoulder(LocalPlayer.Character)
+		if shoulder then
+			pcall(function() shoulder.C0 = savedArmJointC0 end)
+		end
+		savedArmJointC0 = nil
+	end
+end
+
+local function buildGun(character)
+	destroyGun()
+	local arm = getRightArm(character)
+	if not arm then return false end
+
+	local model = Instance.new("Model")
+	model.Name = "ScalerPutPulseGun"
+	model.Parent = character
+
+	local function makePart(name, size, color, material, offset)
+		local p = Instance.new("Part")
+		p.Name = name
+		p.Size = size
+		p.Color = color
+		p.Material = material or Enum.Material.Metal
+		p.CanCollide = false
+		p.Massless = true
+		p.Parent = model
+
+		local w = Instance.new("Weld")
+		w.Part0 = arm
+		w.Part1 = p
+		w.C0 = offset
+		w.Parent = p
+		return p
+	end
+
+	local s = math.clamp(currentScale, 0.5, 2.5)
+	makePart("Receiver", Vector3.new(0.28, 0.34, 1.45) * s, Color3.fromRGB(36, 40, 48), Enum.Material.Metal, CFrame.new(0, -0.35 * s, -0.65 * s))
+	makePart("Barrel", Vector3.new(0.14, 0.14, 1.15) * s, Color3.fromRGB(92, 102, 118), Enum.Material.DiamondPlate, CFrame.new(0, -0.28 * s, -1.55 * s))
+	makePart("Accent", Vector3.new(0.31, 0.09, 0.95) * s, Color3.fromRGB(66, 152, 255), Enum.Material.Neon, CFrame.new(0, -0.20 * s, -0.75 * s))
+	makePart("Grip", Vector3.new(0.18, 0.42, 0.24) * s, Color3.fromRGB(24, 26, 30), Enum.Material.SmoothPlastic, CFrame.new(0, -0.62 * s, -0.25 * s) * CFrame.Angles(math.rad(18), 0, 0))
+	local muzzle = makePart("Muzzle", Vector3.new(0.16, 0.16, 0.16) * s, Color3.fromRGB(160, 215, 255), Enum.Material.Neon, CFrame.new(0, -0.28 * s, -2.15 * s))
+	muzzle.Transparency = 1
+
+	local light = Instance.new("PointLight")
+	light.Color = Color3.fromRGB(120, 195, 255)
+	light.Brightness = 0
+	light.Range = 12 * s
+	light.Parent = muzzle
+
+	local snd = Instance.new("Sound")
+	snd.Name = "PaatSound"
+	snd.Volume = 1.0
+	snd.RollOffMaxDistance = 80
+	if SOUND_ASSET_ID ~= "" then
+		snd.SoundId = SOUND_ASSET_ID
+	end
+	snd.Parent = muzzle
+
+	local shoulder = getRightShoulder(character)
+	if shoulder then
+		savedArmJointC0 = shoulder.C0
+		pcall(function()
+			shoulder.C0 = shoulder.C0 * CFrame.Angles(math.rad(-75), math.rad(8), 0)
+		end)
+	end
+
+	gunModel, gunMuzzle, gunLight, gunSound = model, muzzle, light, snd
+	return true
+end
+
+local function setGunEnabled(character, enabled)
+	gunEnabled = enabled
+	if enabled then
+		buildGun(character)
+	else
+		destroyGun()
+	end
+end
+
+local function spawnTracer(origin, targetPos)
+	local dist = (targetPos - origin).Magnitude
+	if dist < 0.2 then return end
+	local beam = Instance.new("Part")
+	beam.Name = "ScalerPutTracer"
+	beam.Anchored = true
+	beam.CanCollide = false
+	beam.Material = Enum.Material.Neon
+	beam.Color = Color3.fromRGB(115, 195, 255)
+	beam.Size = Vector3.new(0.12, 0.12, dist)
+	beam.CFrame = CFrame.lookAt(origin, targetPos) * CFrame.new(0, 0, -dist * 0.5)
+	beam.Parent = workspace
+	task.delay(0.08, function()
+		pcall(function() beam:Destroy() end)
+	end)
+end
+
+local function fireGun()
+	if not gunEnabled then return end
+	local now = os.clock()
+	if now - lastShotTime < 0.22 then return end
+	lastShotTime = now
+
+	local char = LocalPlayer.Character
+	if not char then return end
+	if not gunModel or not gunModel.Parent then buildGun(char) end
+
+	recoilOffset = 0.28
+	if gunLight then
+		pcall(function() gunLight.Brightness = 8 end)
+		task.delay(0.07, function()
+			if gunLight then pcall(function() gunLight.Brightness = 0 end) end
+		end)
+	end
+	if gunSound and gunSound.SoundId ~= "" then
+		pcall(function()
+			gunSound.TimePosition = 0
+			gunSound:Play()
+		end)
+	end
+
+	local cam = workspace.CurrentCamera
+	local origin = (gunMuzzle and gunMuzzle.Position) or (cam and cam.CFrame.Position) or Vector3.zero
+	local dir = (cam and cam.CFrame.LookVector) or Vector3.new(0, 0, -1)
+
+	local rp = RaycastParams.new()
+	rp.FilterType = Enum.RaycastFilterType.Exclude
+	rp.FilterDescendantsInstances = { char }
+	local hit = workspace:Raycast(origin, dir * 250, rp)
+	local endPos = hit and hit.Position or (origin + dir * 250)
+	spawnTracer(origin, endPos)
+
+	if hit and hit.Instance and hit.Instance:IsA("BasePart") then
+		local part = hit.Instance
+		local hitChar = part:FindFirstAncestorOfClass("Model")
+		local hum = hitChar and hitChar:FindFirstChildOfClass("Humanoid")
+		if hum and hum.Health > 0 then
+			pcall(function()
+				part:ApplyImpulse(dir * math.clamp(part.AssemblyMass * 45, 25, 450))
+			end)
+		end
+	end
+end
+
+local function setScale(val)
+	currentScale = math.clamp(math.floor(val * 10 + 0.5) / 10, MIN_SCALE, MAX_SCALE)
+	local char = LocalPlayer.Character
+	if not char then return end
+	if char ~= trackedChar or next(baseSizes) == nil then trackedChar = char; captureRig(char) end
+	applyScale(char, currentScale, true)
+	if gunEnabled then buildGun(char) end
+end
+
+-- GUI: Scaler_put (Scale + Useful EXTRA Character Features + Weapon)
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "ScalerPutGui"
+screenGui.ResetOnSpawn = false
+screenGui.IgnoreGuiInset = true
+screenGui.DisplayOrder = 999999
+pcall(function() screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling end)
+local okP = pcall(function() screenGui.Parent = getGuiParent() end)
+if not okP or not screenGui.Parent then screenGui.Parent = CoreGui end
+
+local outer = Instance.new("Frame")
+outer.Size = UDim2.fromOffset(600, 395)
+outer.Position = UDim2.fromScale(0.16, 0.16)
+outer.BackgroundColor3 = Color3.fromRGB(14, 16, 20)
+outer.BorderSizePixel = 0
+outer.Parent = screenGui
+Instance.new("UICorner", outer).CornerRadius = UDim.new(0, 26)
+local outerStroke = Instance.new("UIStroke", outer)
+outerStroke.Color = Color3.fromRGB(52, 57, 68)
+outerStroke.Thickness = 2
+
+local inner = Instance.new("Frame")
+inner.Size = UDim2.new(1, -24, 1, -24)
+inner.Position = UDim2.fromOffset(12, 12)
+inner.BackgroundColor3 = Color3.fromRGB(32, 36, 44)
+inner.BorderSizePixel = 0
+inner.Parent = outer
+Instance.new("UICorner", inner).CornerRadius = UDim.new(0, 20)
+
+-- Left column: Scale + EXTRA
+local leftCol = Instance.new("Frame")
+leftCol.Size = UDim2.new(0, 290, 1, -24)
+leftCol.Position = UDim2.fromOffset(12, 12)
+leftCol.BackgroundColor3 = Color3.fromRGB(24, 27, 34)
+leftCol.BorderSizePixel = 0
+leftCol.Parent = inner
+Instance.new("UICorner", leftCol).CornerRadius = UDim.new(0, 14)
+
+local scaleCard = Instance.new("Frame")
+scaleCard.Size = UDim2.new(1, -20, 0, 108)
+scaleCard.Position = UDim2.fromOffset(10, 10)
+scaleCard.BackgroundColor3 = Color3.fromRGB(34, 38, 47)
+scaleCard.BorderSizePixel = 0
+scaleCard.Parent = leftCol
+Instance.new("UICorner", scaleCard).CornerRadius = UDim.new(0, 10)
+
+local scaleTitle = Instance.new("TextLabel")
+scaleTitle.Size = UDim2.new(0.45, 0, 0, 18); scaleTitle.Position = UDim2.fromOffset(10, 8)
+scaleTitle.BackgroundTransparency = 1; scaleTitle.Text = "SCALE:"; scaleTitle.TextColor3 = Color3.fromRGB(165, 176, 194)
+scaleTitle.Font = Enum.Font.GothamBold; scaleTitle.TextSize = 11; scaleTitle.TextXAlignment = Enum.TextXAlignment.Left; scaleTitle.Parent = scaleCard
+
+local plusBtn = Instance.new("TextButton")
+plusBtn.Size = UDim2.fromOffset(44, 22); plusBtn.Position = UDim2.new(1, -98, 0, 8)
+plusBtn.BackgroundColor3 = Color3.fromRGB(48, 54, 66); plusBtn.TextColor3 = Color3.fromRGB(235, 242, 252)
+plusBtn.Font = Enum.Font.GothamBold; plusBtn.TextSize = 11; plusBtn.Text = "+0.50"; plusBtn.BorderSizePixel = 0; plusBtn.Parent = scaleCard
+Instance.new("UICorner", plusBtn).CornerRadius = UDim.new(0, 5)
+
+local minusBtn = Instance.new("TextButton")
+minusBtn.Size = UDim2.fromOffset(44, 22); minusBtn.Position = UDim2.new(1, -50, 0, 8)
+minusBtn.BackgroundColor3 = Color3.fromRGB(48, 54, 66); minusBtn.TextColor3 = Color3.fromRGB(235, 242, 252)
+minusBtn.Font = Enum.Font.GothamBold; minusBtn.TextSize = 11; minusBtn.Text = "-0.25"; minusBtn.BorderSizePixel = 0; minusBtn.Parent = scaleCard
+Instance.new("UICorner", minusBtn).CornerRadius = UDim.new(0, 5)
+
+local scaleValueLbl = Instance.new("TextLabel")
+scaleValueLbl.Size = UDim2.new(0.65, 0, 0, 38); scaleValueLbl.Position = UDim2.fromOffset(10, 30)
+scaleValueLbl.BackgroundTransparency = 1; scaleValueLbl.Text = "1.0x"; scaleValueLbl.TextColor3 = Color3.fromRGB(246, 249, 255)
+scaleValueLbl.Font = Enum.Font.GothamBold; scaleValueLbl.TextSize = 30; scaleValueLbl.TextXAlignment = Enum.TextXAlignment.Left; scaleValueLbl.Parent = scaleCard
+
+local trackBg = Instance.new("Frame")
+trackBg.Size = UDim2.new(1, -20, 0, 8); trackBg.Position = UDim2.fromOffset(10, 84)
+trackBg.BackgroundColor3 = Color3.fromRGB(64, 70, 84); trackBg.BorderSizePixel = 0; trackBg.Parent = scaleCard
+Instance.new("UICorner", trackBg).CornerRadius = UDim.new(1, 0)
+local fill = Instance.new("Frame")
+fill.Size = UDim2.fromScale(0.15, 1); fill.BackgroundColor3 = Color3.fromRGB(238, 242, 248); fill.BorderSizePixel = 0; fill.Parent = trackBg
+Instance.new("UICorner", fill).CornerRadius = UDim.new(1, 0)
+
+local customBox = Instance.new("TextBox")
+customBox.Size = UDim2.new(1, -20, 0, 28); customBox.Position = UDim2.fromOffset(10, 124)
+customBox.BackgroundColor3 = Color3.fromRGB(20, 23, 29); customBox.TextColor3 = Color3.fromRGB(235, 240, 248)
+customBox.PlaceholderText = "Custom Scale (0.1 - 6.00)"; customBox.Text = "1.0"
+customBox.Font = Enum.Font.GothamMedium; customBox.TextSize = 11; customBox.BorderSizePixel = 0; customBox.Parent = leftCol
+Instance.new("UICorner", customBox).CornerRadius = UDim.new(0, 7)
+
+-- EXTRA section
+local extraHeader = Instance.new("TextLabel")
+extraHeader.Size = UDim2.new(1, -20, 0, 18); extraHeader.Position = UDim2.fromOffset(10, 158)
+extraHeader.BackgroundTransparency = 1; extraHeader.Text = "EXTRA"
+extraHeader.TextColor3 = Color3.fromRGB(145, 190, 255)
+extraHeader.Font = Enum.Font.GothamBold; extraHeader.TextSize = 11; extraHeader.TextXAlignment = Enum.TextXAlignment.Left; extraHeader.Parent = leftCol
+
+local function makeExtraBtn(text, x, y, w)
+	local b = Instance.new("TextButton")
+	b.Size = UDim2.fromOffset(w, 32); b.Position = UDim2.fromOffset(x, y)
+	b.BackgroundColor3 = Color3.fromRGB(42, 48, 60); b.TextColor3 = Color3.fromRGB(240, 245, 252)
+	b.Font = Enum.Font.GothamBold; b.TextSize = 11; b.Text = text; b.BorderSizePixel = 0; b.Parent = leftCol
+	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 8)
+	local s = Instance.new("UIStroke", b); s.Color = Color3.fromRGB(78, 92, 114); s.Thickness = 1
+	return b
+end
+
+local korbloxBtn = makeExtraBtn("Korblox Foot: OFF", 10, 180, 132)
+local headlessBtn = makeExtraBtn("Headless: OFF", 148, 180, 132)
+local noclipBtn = makeExtraBtn("No Clip: OFF", 10, 218, 132)
+local spinBtn = makeExtraBtn("Spin: OFF", 148, 218, 132)
+local sitBtn = makeExtraBtn("Sit / Unsit", 10, 256, 132)
+local resetPoseBtn = makeExtraBtn("Reset Pose", 148, 256, 132)
+local gunBtn = makeExtraBtn("Gun: OFF", 10, 294, 132)
+local fireBtn = makeExtraBtn("Fire (F)", 148, 294, 132)
+
+-- Right column: Header + Scale Controls + Reset
+local rightCol = Instance.new("Frame")
+rightCol.Size = UDim2.new(1, -320, 1, -24)
+rightCol.Position = UDim2.fromOffset(308, 12)
+rightCol.BackgroundColor3 = Color3.fromRGB(24, 27, 34)
+rightCol.BorderSizePixel = 0; rightCol.Parent = inner
+Instance.new("UICorner", rightCol).CornerRadius = UDim.new(0, 14)
+
+local header = Instance.new("Frame")
+header.Size = UDim2.new(1, -20, 0, 36); header.Position = UDim2.fromOffset(10, 10)
+header.BackgroundColor3 = Color3.fromRGB(32, 36, 45); header.BorderSizePixel = 0; header.Parent = rightCol
+Instance.new("UICorner", header).CornerRadius = UDim.new(0, 8)
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -46, 1, 0); title.Position = UDim2.fromOffset(12, 0)
+title.BackgroundTransparency = 1; title.Text = "Scaler_put  •  1.0x"
+title.TextColor3 = Color3.fromRGB(238, 243, 250); title.Font = Enum.Font.GothamBold; title.TextSize = 12
+title.TextXAlignment = Enum.TextXAlignment.Left; title.Parent = header
+
+local closeBtn = Instance.new("TextButton")
+closeBtn.Size = UDim2.fromOffset(26, 24); closeBtn.Position = UDim2.new(1, -32, 0.5, -12)
+closeBtn.BackgroundColor3 = Color3.fromRGB(116, 42, 48); closeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+closeBtn.Font = Enum.Font.GothamBold; closeBtn.TextSize = 12; closeBtn.Text = "×"; closeBtn.BorderSizePixel = 0; closeBtn.Parent = header
+Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(0, 6)
+
+local dragging, dragStart, startPos = false, nil, nil
+local function hookDrag(obj)
+	table.insert(connections, obj.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true; dragStart = input.Position; startPos = outer.Position
+		end
+	end))
+end
+hookDrag(header); hookDrag(outer)
+table.insert(connections, UserInputService.InputChanged:Connect(function(input)
+	if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+		local d = input.Position - dragStart
+		outer.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+	end
+end))
+table.insert(connections, UserInputService.InputEnded:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then dragging = false end
+end))
+
+local function makeActionBtn(text, x, y, w, bg)
+	local b = Instance.new("TextButton")
+	b.Size = UDim2.fromOffset(w, 36); b.Position = UDim2.fromOffset(x, y)
+	b.BackgroundColor3 = bg or Color3.fromRGB(40, 45, 56); b.TextColor3 = Color3.fromRGB(240, 245, 252)
+	b.Font = Enum.Font.GothamBold; b.TextSize = 11; b.Text = text; b.BorderSizePixel = 0; b.Parent = rightCol
+	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 8)
+	return b
+end
+
+local resetBtn = makeActionBtn("Reset 1.0x", 10, 60, 108)
+local moveBtn = makeActionBtn("MoveScale: ON", 126, 60, 108)
+local autoBtn = makeActionBtn("AutoApply: ON", 10, 106, 108)
+local repairBtn = makeActionBtn("Repair Rig", 126, 106, 108)
+local offBtn = makeActionBtn("CLOSE & RESET", 10, 294, 224, Color3.fromRGB(96, 38, 44))
+
+local function paintToggle(btn, active, onText, offText)
+	btn.Text = active and onText or offText
+	btn.BackgroundColor3 = active and Color3.fromRGB(58, 108, 178) or Color3.fromRGB(42, 48, 60)
+end
+
+local function syncGui()
+	fill.Size = UDim2.fromScale(math.clamp((currentScale - MIN_SCALE) / (MAX_SCALE - MIN_SCALE), 0, 1), 1)
+	scaleValueLbl.Text = string.format("%.1fx", currentScale)
+	title.Text = string.format("Scaler_put  •  %.1fx", currentScale)
+	moveBtn.Text = moveScaleEnabled and "MoveScale: ON" or "MoveScale: OFF"
+	autoBtn.Text = autoApplyEnabled and "AutoApply: ON" or "AutoApply: OFF"
+	paintToggle(korbloxBtn, korbloxEnabled, "Korblox Foot: ON", "Korblox Foot: OFF")
+	paintToggle(headlessBtn, headlessEnabled, "Headless: ON", "Headless: OFF")
+	paintToggle(noclipBtn, noclipEnabled, "No Clip: ON", "No Clip: OFF")
+	paintToggle(spinBtn, spinEnabled, "Spin: ON", "Spin: OFF")
+	paintToggle(gunBtn, gunEnabled, "Gun: ON", "Gun: OFF")
+end
+
+local draggingScale = false
+table.insert(connections, trackBg.InputBegan:Connect(function(i)
+	if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+		draggingScale = true
+		setScale(MIN_SCALE + math.clamp((i.Position.X - trackBg.AbsolutePosition.X) / math.max(1, trackBg.AbsoluteSize.X), 0, 1) * (MAX_SCALE - MIN_SCALE))
+		syncGui()
+	end
+end))
+table.insert(connections, UserInputService.InputChanged:Connect(function(i)
+	if draggingScale and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+		setScale(MIN_SCALE + math.clamp((i.Position.X - trackBg.AbsolutePosition.X) / math.max(1, trackBg.AbsoluteSize.X), 0, 1) * (MAX_SCALE - MIN_SCALE))
+		syncGui()
+	end
+end))
+table.insert(connections, UserInputService.InputEnded:Connect(function(i)
+	if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then draggingScale = false end
+end))
+
+table.insert(connections, plusBtn.MouseButton1Click:Connect(function() setScale(currentScale + 0.5); syncGui() end))
+table.insert(connections, minusBtn.MouseButton1Click:Connect(function() setScale(currentScale - 0.25); syncGui() end))
+table.insert(connections, resetBtn.MouseButton1Click:Connect(function() setScale(1.0); syncGui() end))
+table.insert(connections, customBox.FocusLost:Connect(function(e)
+	if e then
+		local n = tonumber((tostring(customBox.Text or ""):gsub(",", ".")))
+		if n then setScale(n); syncGui() end
+	end
+end))
+table.insert(connections, moveBtn.MouseButton1Click:Connect(function()
+	moveScaleEnabled = not moveScaleEnabled
+	if LocalPlayer.Character then applyScale(LocalPlayer.Character, currentScale, true) end
+	syncGui()
+end))
+table.insert(connections, autoBtn.MouseButton1Click:Connect(function() autoApplyEnabled = not autoApplyEnabled; syncGui() end))
+table.insert(connections, repairBtn.MouseButton1Click:Connect(function()
+	local c = LocalPlayer.Character
+	if c then repairJoints(c, currentScale); applyScale(c, currentScale, true) end
+end))
+
+table.insert(connections, korbloxBtn.MouseButton1Click:Connect(function()
+	korbloxEnabled = not korbloxEnabled
+	setKorbloxFoot(LocalPlayer.Character, korbloxEnabled)
+	syncGui()
+end))
+table.insert(connections, headlessBtn.MouseButton1Click:Connect(function()
+	headlessEnabled = not headlessEnabled
+	setHeadless(LocalPlayer.Character, headlessEnabled)
+	syncGui()
+end))
+table.insert(connections, noclipBtn.MouseButton1Click:Connect(function()
+	noclipEnabled = not noclipEnabled
+	applyNoclip(LocalPlayer.Character, noclipEnabled)
+	syncGui()
+end))
+table.insert(connections, spinBtn.MouseButton1Click:Connect(function()
+	spinEnabled = not spinEnabled
+	syncGui()
+end))
+table.insert(connections, sitBtn.MouseButton1Click:Connect(function()
+	local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+	if hum then pcall(function() hum.Sit = not hum.Sit end) end
+end))
+table.insert(connections, gunBtn.MouseButton1Click:Connect(function()
+	setGunEnabled(LocalPlayer.Character, not gunEnabled)
+	syncGui()
+end))
+table.insert(connections, fireBtn.MouseButton1Click:Connect(fireGun))
+table.insert(connections, resetPoseBtn.MouseButton1Click:Connect(function()
+	local c = LocalPlayer.Character
+	if c then
+		korbloxEnabled, headlessEnabled, noclipEnabled, spinEnabled = false, false, false, false
+		setGunEnabled(c, false)
+		setKorbloxFoot(c, false)
+		setHeadless(c, false)
+		applyNoclip(c, false)
+		repairJoints(c, currentScale)
+		applyScale(c, currentScale, true)
+		syncGui()
+	end
+end))
+
+table.insert(connections, UserInputService.InputBegan:Connect(function(input, gameProcessed)
+	if gameProcessed or not gunEnabled then return end
+	if input.KeyCode == Enum.KeyCode.F or input.UserInputType == Enum.UserInputType.MouseButton1 then
+		fireGun()
+	end
+end))
+
+local function cleanup()
+	korbloxEnabled, headlessEnabled, noclipEnabled, spinEnabled, gunEnabled = false, false, false, false, false
+	local c = LocalPlayer.Character
+	destroyGun()
+	setKorbloxFoot(c, false)
+	setHeadless(c, false)
+	applyNoclip(c, false)
+	currentScale, lastAppliedScale, moveScaleEnabled = 1.0, -1, false
+	for _, conn in ipairs(connections) do pcall(function() conn:Disconnect() end) end
+	table.clear(connections)
+	if c then applyScale(c, 1.0, true) end
+	pcall(function() screenGui:Destroy() end)
+end
+table.insert(connections, closeBtn.MouseButton1Click:Connect(cleanup))
+table.insert(connections, offBtn.MouseButton1Click:Connect(cleanup))
+env.__SCALER_PUT_CLEANUP = cleanup
+
+table.insert(connections, RunService.Heartbeat:Connect(function(dt)
+	pcall(function()
+		if isRespawning then return end
+		local char = LocalPlayer.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		if not char or not hum or hum.Health <= 0 then return end
+		if char ~= trackedChar then
+			trackedChar = char; isRespawning = true
+			task.delay(0.15, function()
+				if LocalPlayer.Character == char then
+					captureRig(char)
+					if autoApplyEnabled and currentScale ~= 1.0 then applyScale(char, currentScale, true) else currentScale = 1.0; syncGui() end
+					if korbloxEnabled then setKorbloxFoot(char, true) end
+					if headlessEnabled then setHeadless(char, true) end
+					if noclipEnabled then applyNoclip(char, true) end
+					if gunEnabled then buildGun(char) end
+				end
+				isRespawning = false
+			end)
+			return
+		end
+		if noclipEnabled then applyNoclip(char, true) end
+		if spinEnabled then
+			local hrp = char:FindFirstChild("HumanoidRootPart")
+			if hrp then hrp.CFrame = hrp.CFrame * CFrame.Angles(0, dt * 4.5, 0) end
+		end
+		if gunEnabled and savedArmJointC0 then
+			local shoulder = getRightShoulder(char)
+			if shoulder then
+				recoilOffset = math.max(0, recoilOffset - dt * 1.8)
+				shoulder.C0 = savedArmJointC0 * CFrame.Angles(math.rad(-75 - recoilOffset * 35), math.rad(8), 0)
+			end
+		end
+		if currentScale == 1.0 then return end
+		applyScale(char, currentScale, false)
+	end)
+end))
+
+syncGui()
