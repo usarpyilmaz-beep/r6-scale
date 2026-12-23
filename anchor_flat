@@ -1,0 +1,634 @@
+-- Anchor Flat GUI (anchor_flat - Part-to-Part Yapistirma + Standalone Surum)
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local CoreGui = game:GetService("CoreGui")
+
+local LocalPlayer = Players.LocalPlayer
+if not LocalPlayer then
+	Players:GetPropertyChangedSignal("LocalPlayer"):Wait()
+	LocalPlayer = Players.LocalPlayer
+end
+
+local env = (type(getgenv) == "function" and select(1, pcall(getgenv)) and getgenv()) or _G
+for _, k in ipairs({
+	"__RIG_MORPH_HUB_CLEANUP",
+	"__SCALE_ANCHOR_V1_CLEANUP",
+	"__SCALE_ANCHOR_V2_CLEANUP",
+	"__ANCHOR_DRIFT_V3_CLEANUP",
+	"__WELD_ORBIT_V4_CLEANUP",
+	"__AXIS_DRIFT_V5_CLEANUP",
+	"__ANCHORMATIC_HUMAN_CLEANUP",
+	"__ANCHOR_FLAT_CLEANUP",
+}) do
+	if type(env[k]) == "function" then
+		pcall(env[k])
+	end
+end
+
+local function getGuiParent()
+	local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+	if pg then return pg end
+	if type(gethui) == "function" then
+		local ok, hui = pcall(gethui)
+		if ok and hui then return hui end
+	end
+	local okCore = pcall(function()
+		local f = Instance.new("Folder")
+		f.Parent = CoreGui
+		f:Destroy()
+	end)
+	if okCore then return CoreGui end
+	return LocalPlayer:WaitForChild("PlayerGui", 5) or CoreGui
+end
+
+local MIN_SCALE, MAX_SCALE = 0.1, 6.00
+local MIN_FOV, MAX_FOV = 40, 120
+local currentScale = 1.0
+local lastAppliedScale = -1
+local moveScaleEnabled = true
+local autoApplyEnabled = true
+local fovEnabled = true
+local stickEnabled = false
+local massLinkEnabled = true
+local partLinkEnabled = false
+local morphEnabled = false
+local morphLocked = false
+local coordEnabled = true
+local isRespawning = false
+
+local baseSizes, baseMeshes, baseJoints, baseWelds = {}, {}, {}, {}
+local baseVisuals = {}
+local baseHipHeight, baseWalkSpeed, baseJumpPower, baseJumpHeight = nil, 16, 50, 7.2
+local baseFov, targetFov = 70, 70
+local trackedChar = nil
+local connections = {}
+
+local anchoredPart, stuckWeld, savedPartCollide = nil, nil, nil
+local morphedTargetPart = nil
+
+-- Part-to-Part yapistirma durumu
+local partA, partB = nil, nil
+local partToPartWeld = nil
+local savedCollideA, savedCollideB = nil, nil
+
+local function scaleCFramePos(cf, s)
+	return CFrame.fromMatrix(cf.Position * s, cf.XVector, cf.YVector, cf.ZVector)
+end
+
+local function getAnchoredMassFactor(part)
+	if not part or not part.Parent then return 1.0 end
+	local ok, mass = pcall(function() return part.AssemblyMass end)
+	if not ok or not mass or mass <= 0 then return 1.0 end
+	return math.clamp((mass / 120) ^ 0.35, 0.55, 2.6)
+end
+
+local function clearStick(resetAnchor)
+	if stuckWeld then pcall(function() stuckWeld:Destroy() end); stuckWeld = nil end
+	if anchoredPart and anchoredPart.Parent and savedPartCollide ~= nil then
+		pcall(function() anchoredPart.CanCollide = savedPartCollide end)
+	end
+	if resetAnchor then anchoredPart = nil; savedPartCollide = nil end
+end
+
+local function clearPartLink(resetSlots)
+	if partToPartWeld then pcall(function() partToPartWeld:Destroy() end); partToPartWeld = nil end
+	if partA and partA.Parent and savedCollideA ~= nil then
+		pcall(function() partA.CanCollide = savedCollideA end)
+	end
+	if partB and partB.Parent and savedCollideB ~= nil then
+		pcall(function() partB.CanCollide = savedCollideB end)
+	end
+	savedCollideA, savedCollideB = nil, nil
+	if resetSlots then
+		partA, partB = nil, nil
+	end
+end
+
+local function ensurePartLink()
+	if not partA or not partB or not partA.Parent or not partB.Parent or partA == partB then
+		return false
+	end
+	pcall(function()
+		if savedCollideA == nil then savedCollideA = partA.CanCollide end
+		if savedCollideB == nil then savedCollideB = partB.CanCollide end
+		partA.CanCollide = true
+		partB.CanCollide = true
+	end)
+	if not partToPartWeld or not partToPartWeld.Parent then
+		pcall(function()
+			local w = Instance.new("WeldConstraint")
+			w.Name = "AnchorFlatPartLinkWeld"
+			w.Part0 = partA
+			w.Part1 = partB
+			w.Parent = partA
+			partToPartWeld = w
+		end)
+	end
+	return true
+end
+
+local function findTargetPart(character)
+	local hrp = character and character:FindFirstChild("HumanoidRootPart")
+	if not hrp then return nil end
+	local rp = RaycastParams.new()
+	rp.FilterType = Enum.RaycastFilterType.Exclude
+	rp.FilterDescendantsInstances = { character }
+	local hit = workspace:Raycast(hrp.Position, Vector3.new(0, -math.max(4, hrp.Size.Y * 3.5), 0), rp)
+	if hit and hit.Instance and hit.Instance:IsA("BasePart") then return hit.Instance end
+	local ok, touching = pcall(function() return hrp:GetTouchingParts() end)
+	if ok and touching then
+		for _, p in ipairs(touching) do
+			if p:IsA("BasePart") and not p:IsDescendantOf(character) then return p end
+		end
+	end
+	return nil
+end
+
+local function attachToAnchor(character, part)
+	local hrp = character and character:FindFirstChild("HumanoidRootPart")
+	if not hrp then return false end
+	if anchoredPart and not anchoredPart.Parent then clearStick(true) end
+	if anchoredPart == nil then
+		if not part or not part.Parent or part:IsDescendantOf(character) then return false end
+		anchoredPart = part
+		pcall(function() savedPartCollide = part.CanCollide; part.CanCollide = true end)
+	else
+		part = anchoredPart
+		pcall(function() part.CanCollide = true end)
+	end
+	if not stuckWeld or not stuckWeld.Parent then
+		pcall(function()
+			local w = Instance.new("WeldConstraint")
+			w.Name = "AnchorFlatStickWeld"
+			w.Part0 = hrp
+			w.Part1 = part
+			w.Parent = hrp
+			stuckWeld = w
+		end)
+	end
+	return true
+end
+
+local function getHoveredPart(character)
+	local cam = workspace.CurrentCamera
+	if not cam then return nil end
+	local mp = UserInputService:GetMouseLocation()
+	local ray = cam:ViewportPointToRay(mp.X, mp.Y)
+	local rp = RaycastParams.new()
+	rp.FilterType = Enum.RaycastFilterType.Exclude
+	if character then rp.FilterDescendantsInstances = { character } end
+	local res = workspace:Raycast(ray.Origin, ray.Direction * 400, rp)
+	if res and res.Instance and res.Instance:IsA("BasePart") then return res.Instance end
+	return nil
+end
+
+local function restoreCharacterVisuals(character)
+	morphedTargetPart = nil
+	morphLocked = false
+	if not character then return end
+	for part, info in pairs(baseVisuals) do
+		if part and part.Parent then
+			pcall(function()
+				part.Size = info.Size
+				part.Color = info.Color
+				part.Material = info.Material
+				part.Transparency = info.Transparency
+				if part:IsA("Part") then part.Shape = info.Shape end
+			end)
+		end
+	end
+	for _, obj in ipairs(character:GetDescendants()) do
+		if obj:IsA("SpecialMesh") and obj.Name == "AnchorFlatMorphMesh" then
+			pcall(function() obj:Destroy() end)
+		end
+	end
+end
+
+local function morphIntoPart(character, targetPart)
+	if not character or not targetPart or not targetPart.Parent or targetPart:IsDescendantOf(character) then return false end
+	morphedTargetPart = targetPart
+	morphLocked = true
+	local torso = character:FindFirstChild("UpperTorso") or character:FindFirstChild("Torso") or character:FindFirstChild("HumanoidRootPart")
+	local hrp = character:FindFirstChild("HumanoidRootPart")
+	if not torso then return false end
+	pcall(function()
+		torso.Color = targetPart.Color
+		torso.Material = targetPart.Material
+		torso.Transparency = math.clamp(targetPart.Transparency, 0, 0.85)
+		if torso:IsA("Part") and targetPart:IsA("Part") then torso.Shape = targetPart.Shape end
+		local mesh = torso:FindFirstChild("AnchorFlatMorphMesh") or Instance.new("SpecialMesh")
+		mesh.Name = "AnchorFlatMorphMesh"
+		mesh.Parent = torso
+		local src = targetPart:FindFirstChildOfClass("SpecialMesh")
+		if src then
+			mesh.MeshType, mesh.MeshId, mesh.TextureId, mesh.Scale = src.MeshType, src.MeshId, src.TextureId, src.Scale
+		else
+			local b = baseSizes[torso] or torso.Size
+			mesh.MeshType, mesh.MeshId, mesh.TextureId = Enum.MeshType.Brick, "", ""
+			mesh.Scale = Vector3.new(
+				math.clamp(targetPart.Size.X / math.max(0.2, b.X), 0.35, 6),
+				math.clamp(targetPart.Size.Y / math.max(0.2, b.Y), 0.35, 6),
+				math.clamp(targetPart.Size.Z / math.max(0.2, b.Z), 0.35, 6)
+			)
+		end
+		if hrp then hrp.CanCollide = false end
+	end)
+	return true
+end
+
+local function applyFov(v)
+	local cam = workspace.CurrentCamera
+	if cam then pcall(function() cam.FieldOfView = fovEnabled and math.clamp(v, MIN_FOV, MAX_FOV) or baseFov end) end
+end
+
+local function captureRig(character)
+	table.clear(baseSizes); table.clear(baseMeshes); table.clear(baseJoints); table.clear(baseWelds); table.clear(baseVisuals)
+	baseHipHeight = nil; lastAppliedScale = -1
+	local hum = character:FindFirstChildOfClass("Humanoid")
+	if hum then
+		baseHipHeight = hum.HipHeight
+		baseWalkSpeed = hum.WalkSpeed > 0 and hum.WalkSpeed or 16
+		baseJumpPower = hum.JumpPower > 0 and hum.JumpPower or 50
+		baseJumpHeight = hum.JumpHeight > 0 and hum.JumpHeight or 7.2
+	end
+	local cam = workspace.CurrentCamera
+	if cam and cam.FieldOfView >= MIN_FOV and cam.FieldOfView <= MAX_FOV then baseFov = cam.FieldOfView end
+	for _, obj in ipairs(character:GetDescendants()) do
+		if obj:IsA("BasePart") then
+			baseSizes[obj] = obj.Size
+			baseVisuals[obj] = { Size = obj.Size, Color = obj.Color, Material = obj.Material, Transparency = obj.Transparency, Shape = obj:IsA("Part") and obj.Shape or Enum.PartType.Block }
+		elseif obj:IsA("SpecialMesh") and obj.Name ~= "AnchorFlatMorphMesh" then
+			baseMeshes[obj] = obj.Scale
+		elseif obj:IsA("Motor6D") then
+			baseJoints[obj] = { C0 = obj.C0, C1 = obj.C1 }
+		elseif obj:IsA("Weld") and obj.Part0 and obj.Part1 and obj.Part0:IsDescendantOf(character) and obj.Part1:IsDescendantOf(character) then
+			baseWelds[obj] = { C0 = obj.C0, C1 = obj.C1 }
+		end
+	end
+end
+
+local function repairJoints(character, scale)
+	for j, d in pairs(baseJoints) do if j and j.Parent then pcall(function() j.C0 = scaleCFramePos(d.C0, scale); j.C1 = scaleCFramePos(d.C1, scale) end) end end
+	for w, d in pairs(baseWelds) do if w and w.Parent then pcall(function() w.C0 = scaleCFramePos(d.C0, scale); w.C1 = scaleCFramePos(d.C1, scale) end) end end
+end
+
+local function hasDetachedLimb(character, scale)
+	local hrp = character:FindFirstChild("HumanoidRootPart")
+	if not hrp then return false end
+	local maxDist = math.max(4, scale * 12)
+	for _, name in ipairs({ "Left Leg", "Right Leg", "LeftLowerLeg", "RightLowerLeg", "LeftFoot", "RightFoot" }) do
+		local limb = character:FindFirstChild(name)
+		if limb and limb:IsA("BasePart") and (limb.Position - hrp.Position).Magnitude > maxDist then return true end
+	end
+	return false
+end
+
+local function applyScale(character, scale, force)
+	scale = math.clamp(scale, MIN_SCALE, MAX_SCALE)
+	if not force and math.abs(scale - lastAppliedScale) < 0.001 then return end
+	lastAppliedScale = scale
+	local anchorFactor = (stickEnabled and massLinkEnabled and anchoredPart) and getAnchoredMassFactor(anchoredPart) or 1.0
+	for part, origSize in pairs(baseSizes) do
+		if part and part.Parent then
+			pcall(function()
+				part.Size = origSize * scale
+				if part.Name == "HumanoidRootPart" then part.CanCollide = false end
+				if stickEnabled and massLinkEnabled and anchoredPart then
+					part.CustomPhysicalProperties = PhysicalProperties.new(math.clamp(0.7 * anchorFactor, 0.4, 4.5), 1.0, 0, 1, 1)
+				elseif scale < 0.45 then
+					part.CustomPhysicalProperties = PhysicalProperties.new(0.8, 1.2, 0, 1, 1)
+				else
+					part.CustomPhysicalProperties = nil
+				end
+			end)
+		end
+	end
+	for mesh, origScale in pairs(baseMeshes) do
+		if mesh and mesh.Parent then pcall(function() mesh.Scale = origScale * scale end) end
+	end
+	repairJoints(character, scale)
+	local hum = character:FindFirstChildOfClass("Humanoid")
+	if hum then
+		if scale == 1.0 and anchorFactor == 1.0 then
+			pcall(function()
+				if baseHipHeight then hum.HipHeight = baseHipHeight end
+				hum.WalkSpeed = baseWalkSpeed
+				if hum.UseJumpPower then hum.JumpPower = baseJumpPower else hum.JumpHeight = baseJumpHeight end
+			end)
+		else
+			if hum.RigType == Enum.HumanoidRigType.R15 and baseHipHeight and baseHipHeight > 0.05 then
+				pcall(function() hum.HipHeight = math.max(0.15, baseHipHeight * scale) end)
+			end
+			if moveScaleEnabled then
+				local sf = math.clamp((0.55 + scale * 0.45) / (anchorFactor ^ 0.4), 0.35, 2.2)
+				local jf = math.clamp(scale / (anchorFactor ^ 0.35), 0.3, 2.0)
+				pcall(function()
+					hum.WalkSpeed = baseWalkSpeed * sf
+					if hum.UseJumpPower then hum.JumpPower = baseJumpPower * jf else hum.JumpHeight = baseJumpHeight * jf end
+				end)
+			end
+		end
+	end
+	applyFov(targetFov)
+end
+
+local function setScale(val)
+	currentScale = math.clamp(math.floor(val * 10 + 0.5) / 10, MIN_SCALE, MAX_SCALE)
+	local char = LocalPlayer.Character
+	if not char then return end
+	if char ~= trackedChar or next(baseSizes) == nil then trackedChar = char; captureRig(char) end
+	applyScale(char, currentScale, true)
+end
+
+local function setFov(val)
+	targetFov = math.clamp(math.floor(val + 0.5), MIN_FOV, MAX_FOV)
+	applyFov(targetFov)
+end
+
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "AnchorFlatGui"
+screenGui.ResetOnSpawn = false
+screenGui.IgnoreGuiInset = true
+screenGui.DisplayOrder = 999999
+pcall(function() screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling end)
+local okP = pcall(function() screenGui.Parent = getGuiParent() end)
+if not okP or not screenGui.Parent then screenGui.Parent = CoreGui end
+
+local frame = Instance.new("Frame")
+frame.Size = UDim2.fromOffset(256, 566)
+frame.Position = UDim2.fromScale(0.03, 0.12)
+frame.BackgroundColor3 = Color3.fromRGB(24, 26, 32)
+frame.BorderSizePixel = 0
+frame.Parent = screenGui
+Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 10)
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -16, 0, 26)
+title.Position = UDim2.fromOffset(8, 6)
+title.BackgroundTransparency = 1
+title.Text = "anchor_flat: 1.0x"
+title.TextColor3 = Color3.fromRGB(240, 244, 248)
+title.Font = Enum.Font.GothamBold
+title.TextSize = 14
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Parent = frame
+
+-- Manuel surukleme (Draggable yerine)
+local draggingFrame, dragStart, startPos = false, nil, nil
+table.insert(connections, title.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		draggingFrame = true; dragStart = input.Position; startPos = frame.Position
+	end
+end))
+table.insert(connections, UserInputService.InputChanged:Connect(function(input)
+	if draggingFrame and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+		local d = input.Position - dragStart
+		frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+	end
+end))
+table.insert(connections, UserInputService.InputEnded:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then draggingFrame = false end
+end))
+
+local trackBg = Instance.new("Frame")
+trackBg.Size = UDim2.new(1, -24, 0, 12); trackBg.Position = UDim2.fromOffset(12, 40)
+trackBg.BackgroundColor3 = Color3.fromRGB(52, 57, 70); trackBg.BorderSizePixel = 0; trackBg.Parent = frame
+Instance.new("UICorner", trackBg).CornerRadius = UDim.new(1, 0)
+local fill = Instance.new("Frame")
+fill.Size = UDim2.fromScale(0.15, 1); fill.BackgroundColor3 = Color3.fromRGB(88, 166, 255); fill.BorderSizePixel = 0; fill.Parent = trackBg
+Instance.new("UICorner", fill).CornerRadius = UDim.new(1, 0)
+
+local function makeBtn(text, x, y, w, h)
+	local b = Instance.new("TextButton")
+	b.Size = UDim2.fromOffset(w, h or 30); b.Position = UDim2.fromOffset(x, y)
+	b.BackgroundColor3 = Color3.fromRGB(39, 43, 54); b.TextColor3 = Color3.fromRGB(240, 244, 248)
+	b.Font = Enum.Font.GothamMedium; b.TextSize = 12; b.Text = text; b.BorderSizePixel = 0; b.Parent = frame
+	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 7)
+	return b
+end
+local function makeBox(ph, x, y, w, h)
+	local box = Instance.new("TextBox")
+	box.Size = UDim2.fromOffset(w, h); box.Position = UDim2.fromOffset(x, y)
+	box.BackgroundColor3 = Color3.fromRGB(32, 36, 46); box.TextColor3 = Color3.fromRGB(240, 244, 248)
+	box.PlaceholderText = ph; box.Text = ""; box.Font = Enum.Font.GothamMedium; box.TextSize = 11; box.BorderSizePixel = 0; box.Parent = frame
+	Instance.new("UICorner", box).CornerRadius = UDim.new(0, 7)
+	return box
+end
+
+local shrinkBtn = makeBtn("-0.25", 12, 62, 73, 30); local resetBtn = makeBtn("1.0x", 91, 62, 74, 30); local growBtn = makeBtn("+0.50", 171, 62, 73, 30)
+local pMin = makeBtn("0.1x", 12, 98, 73, 26); local pMid = makeBtn("2.5x", 91, 98, 74, 26); local pHuge = makeBtn("5.0x", 171, 98, 73, 26)
+local customBox = makeBox("Ozel (0.1 - 6.00)", 12, 130, 153, 28); local applyCustomBtn = makeBtn("Uygula", 171, 130, 73, 28)
+
+local fovLabel = Instance.new("TextLabel")
+fovLabel.Size = UDim2.new(1, -16, 0, 20); fovLabel.Position = UDim2.fromOffset(8, 162); fovLabel.BackgroundTransparency = 1
+fovLabel.Text = "FOV: 70"; fovLabel.TextColor3 = Color3.fromRGB(205, 218, 240); fovLabel.Font = Enum.Font.GothamBold; fovLabel.TextSize = 12; fovLabel.TextXAlignment = Enum.TextXAlignment.Left; fovLabel.Parent = frame
+
+local fovTrackBg = Instance.new("Frame")
+fovTrackBg.Size = UDim2.new(1, -24, 0, 10); fovTrackBg.Position = UDim2.fromOffset(12, 186); fovTrackBg.BackgroundColor3 = Color3.fromRGB(52, 57, 70); fovTrackBg.BorderSizePixel = 0; fovTrackBg.Parent = frame
+Instance.new("UICorner", fovTrackBg).CornerRadius = UDim.new(1, 0)
+local fovFill = Instance.new("Frame")
+fovFill.Size = UDim2.fromScale(0.375, 1); fovFill.BackgroundColor3 = Color3.fromRGB(115, 215, 180); fovFill.BorderSizePixel = 0; fovFill.Parent = fovTrackBg
+Instance.new("UICorner", fovFill).CornerRadius = UDim.new(1, 0)
+
+local fovMinusBtn = makeBtn("-5", 12, 204, 46, 26); local fovBox = makeBox("FOV", 64, 204, 78, 26); local fovPlusBtn = makeBtn("+5", 148, 204, 46, 26); local fovResetBtn = makeBtn("70", 200, 204, 44, 26)
+local moveToggleBtn = makeBtn("MoveScale: ON", 12, 238, 82, 26); local autoToggleBtn = makeBtn("AutoApply: ON", 98, 238, 80, 26); local fovToggleBtn = makeBtn("FOV: ON", 182, 238, 62, 26)
+local stickToggleBtn = makeBtn("Stick: OFF", 12, 272, 114, 28); local massToggleBtn = makeBtn("MassLink: ON", 130, 272, 114, 28)
+
+-- Part-to-Part yapistirma satirlari
+local pickABtn = makeBtn("A Sec", 12, 304, 74, 26)
+local pickBBtn = makeBtn("B Sec", 91, 304, 74, 26)
+local clearPartLinkBtn = makeBtn("Ayir", 170, 304, 74, 26)
+local partLinkToggleBtn = makeBtn("PartLink: OFF", 12, 334, 232, 26)
+
+local morphToggleBtn = makeBtn("Morph: OFF", 12, 366, 154, 28); local morphResetBtn = makeBtn("Geri", 170, 366, 74, 28)
+local coordToggleBtn = makeBtn("Coord: ON", 12, 398, 232, 26)
+
+local coordLabel = Instance.new("TextLabel")
+coordLabel.Size = UDim2.new(1, -24, 0, 20); coordLabel.Position = UDim2.fromOffset(12, 428); coordLabel.BackgroundTransparency = 1
+coordLabel.Text = "XYZ: 0.0, 0.0, 0.0"; coordLabel.TextColor3 = Color3.fromRGB(185, 205, 235); coordLabel.Font = Enum.Font.Code; coordLabel.TextSize = 11; coordLabel.TextXAlignment = Enum.TextXAlignment.Left; coordLabel.Parent = frame
+
+local xBox = makeBox("X", 12, 450, 56, 26); local yBox = makeBox("Y", 72, 450, 56, 26); local zBox = makeBox("Z", 132, 450, 56, 26); local getCoordBtn = makeBtn("Al", 192, 450, 52, 26)
+local tpCoordBtn = makeBtn("TP", 12, 480, 232, 26)
+local repairBtn = makeBtn("Repair", 12, 514, 73, 38); local offBtn = makeBtn("Kapat ve Sifirla", 91, 514, 153, 38)
+
+local function syncGui()
+	fill.Size = UDim2.fromScale(math.clamp((currentScale - MIN_SCALE) / (MAX_SCALE - MIN_SCALE), 0, 1), 1)
+	local aTag = anchoredPart and ("[" .. anchoredPart.Name .. "]") or ""
+	local mTag = morphLocked and " [LOCK]" or ""
+	title.Text = string.format("anchor_flat: %.1fx %s%s", currentScale, aTag, mTag)
+	fovFill.Size = UDim2.fromScale(math.clamp((targetFov - MIN_FOV) / (MAX_FOV - MIN_FOV), 0, 1), 1)
+	fovLabel.Text = string.format("FOV: %d", targetFov)
+	moveToggleBtn.Text = moveScaleEnabled and "MoveScale: ON" or "MoveScale: OFF"
+	autoToggleBtn.Text = autoApplyEnabled and "AutoApply: ON" or "AutoApply: OFF"
+	fovToggleBtn.Text = fovEnabled and "FOV: ON" or "FOV: OFF"
+	stickToggleBtn.Text = stickEnabled and "Stick: ON" or "Stick: OFF"
+	stickToggleBtn.BackgroundColor3 = stickEnabled and Color3.fromRGB(46, 134, 92) or Color3.fromRGB(39, 43, 54)
+	massToggleBtn.Text = massLinkEnabled and "MassLink: ON" or "MassLink: OFF"
+	massToggleBtn.BackgroundColor3 = massLinkEnabled and Color3.fromRGB(82, 74, 148) or Color3.fromRGB(39, 43, 54)
+	pickABtn.Text = partA and ("A:" .. partA.Name:sub(1, 5)) or "A Sec"
+	pickBBtn.Text = partB and ("B:" .. partB.Name:sub(1, 5)) or "B Sec"
+	partLinkToggleBtn.Text = partLinkEnabled and "PartLink: ON" or "PartLink: OFF"
+	partLinkToggleBtn.BackgroundColor3 = partLinkEnabled and Color3.fromRGB(42, 122, 146) or Color3.fromRGB(39, 43, 54)
+	morphToggleBtn.Text = morphEnabled and "Morph: ON" or "Morph: OFF"
+	morphToggleBtn.BackgroundColor3 = morphEnabled and Color3.fromRGB(168, 98, 44) or Color3.fromRGB(39, 43, 54)
+	coordToggleBtn.Text = coordEnabled and "Coord: ON" or "Coord: OFF"
+	coordToggleBtn.BackgroundColor3 = coordEnabled and Color3.fromRGB(58, 96, 148) or Color3.fromRGB(39, 43, 54)
+end
+
+local cam0 = workspace.CurrentCamera
+if cam0 and cam0.FieldOfView >= MIN_FOV and cam0.FieldOfView <= MAX_FOV then
+	baseFov = cam0.FieldOfView; targetFov = math.floor(cam0.FieldOfView + 0.5)
+end
+
+local draggingScale, draggingFov = false, false
+table.insert(connections, trackBg.InputBegan:Connect(function(i) if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then draggingScale = true; setScale(MIN_SCALE + math.clamp((i.Position.X - trackBg.AbsolutePosition.X) / math.max(1, trackBg.AbsoluteSize.X), 0, 1) * (MAX_SCALE - MIN_SCALE)); syncGui() end end))
+table.insert(connections, fovTrackBg.InputBegan:Connect(function(i) if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then draggingFov = true; setFov(MIN_FOV + math.clamp((i.Position.X - fovTrackBg.AbsolutePosition.X) / math.max(1, fovTrackBg.AbsoluteSize.X), 0, 1) * (MAX_FOV - MIN_FOV)); syncGui() end end))
+table.insert(connections, UserInputService.InputChanged:Connect(function(i)
+	if i.UserInputType ~= Enum.UserInputType.MouseMovement and i.UserInputType ~= Enum.UserInputType.Touch then return end
+	if draggingScale then setScale(MIN_SCALE + math.clamp((i.Position.X - trackBg.AbsolutePosition.X) / math.max(1, trackBg.AbsoluteSize.X), 0, 1) * (MAX_SCALE - MIN_SCALE)); syncGui()
+	elseif draggingFov then setFov(MIN_FOV + math.clamp((i.Position.X - fovTrackBg.AbsolutePosition.X) / math.max(1, fovTrackBg.AbsoluteSize.X), 0, 1) * (MAX_FOV - MIN_FOV)); syncGui() end
+end))
+table.insert(connections, UserInputService.InputEnded:Connect(function(i) if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then draggingScale = false; draggingFov = false end end))
+
+table.insert(connections, shrinkBtn.MouseButton1Click:Connect(function() setScale(currentScale - 0.25); syncGui() end))
+table.insert(connections, resetBtn.MouseButton1Click:Connect(function() setScale(1.0); syncGui() end))
+table.insert(connections, growBtn.MouseButton1Click:Connect(function() setScale(currentScale + 0.50); syncGui() end))
+table.insert(connections, pMin.MouseButton1Click:Connect(function() setScale(0.1); syncGui() end))
+table.insert(connections, pMid.MouseButton1Click:Connect(function() setScale(2.5); syncGui() end))
+table.insert(connections, pHuge.MouseButton1Click:Connect(function() setScale(5.0); syncGui() end))
+
+local function applyCustom() local n = tonumber((tostring(customBox.Text or ""):gsub(",", "."))); if n then setScale(n); syncGui() end end
+table.insert(connections, applyCustomBtn.MouseButton1Click:Connect(applyCustom))
+table.insert(connections, customBox.FocusLost:Connect(function(e) if e then applyCustom() end end))
+
+table.insert(connections, fovMinusBtn.MouseButton1Click:Connect(function() setFov(targetFov - 5); syncGui() end))
+table.insert(connections, fovPlusBtn.MouseButton1Click:Connect(function() setFov(targetFov + 5); syncGui() end))
+table.insert(connections, fovResetBtn.MouseButton1Click:Connect(function() setFov(baseFov); syncGui() end))
+table.insert(connections, fovBox.FocusLost:Connect(function(e) if e then local n = tonumber((tostring(fovBox.Text or ""):gsub(",", "."))); if n then setFov(n); syncGui() end end end))
+
+table.insert(connections, moveToggleBtn.MouseButton1Click:Connect(function() moveScaleEnabled = not moveScaleEnabled; if LocalPlayer.Character then applyScale(LocalPlayer.Character, currentScale, true) end; syncGui() end))
+table.insert(connections, autoToggleBtn.MouseButton1Click:Connect(function() autoApplyEnabled = not autoApplyEnabled; syncGui() end))
+table.insert(connections, fovToggleBtn.MouseButton1Click:Connect(function() fovEnabled = not fovEnabled; applyFov(targetFov); syncGui() end))
+
+table.insert(connections, stickToggleBtn.MouseButton1Click:Connect(function()
+	stickEnabled = not stickEnabled
+	if stickEnabled then
+		local char = LocalPlayer.Character
+		if char then
+			if char ~= trackedChar or next(baseSizes) == nil then trackedChar = char; captureRig(char) end
+			local target = anchoredPart or findTargetPart(char)
+			if target then attachToAnchor(char, target); applyScale(char, currentScale, true) end
+		end
+	else
+		clearStick(true)
+		if LocalPlayer.Character then applyScale(LocalPlayer.Character, currentScale, true) end
+	end
+	syncGui()
+end))
+table.insert(connections, massToggleBtn.MouseButton1Click:Connect(function() massLinkEnabled = not massLinkEnabled; if LocalPlayer.Character then applyScale(LocalPlayer.Character, currentScale, true) end; syncGui() end))
+
+table.insert(connections, pickABtn.MouseButton1Click:Connect(function()
+	local h = getHoveredPart(LocalPlayer.Character)
+	if h then
+		clearPartLink(false)
+		partA = h
+		if partLinkEnabled then ensurePartLink() end
+		syncGui()
+	end
+end))
+table.insert(connections, pickBBtn.MouseButton1Click:Connect(function()
+	local h = getHoveredPart(LocalPlayer.Character)
+	if h then
+		clearPartLink(false)
+		partB = h
+		if partLinkEnabled then ensurePartLink() end
+		syncGui()
+	end
+end))
+table.insert(connections, clearPartLinkBtn.MouseButton1Click:Connect(function()
+	partLinkEnabled = false
+	clearPartLink(true)
+	syncGui()
+end))
+table.insert(connections, partLinkToggleBtn.MouseButton1Click:Connect(function()
+	partLinkEnabled = not partLinkEnabled
+	if partLinkEnabled then
+		ensurePartLink()
+	else
+		clearPartLink(false)
+	end
+	syncGui()
+end))
+
+table.insert(connections, morphToggleBtn.MouseButton1Click:Connect(function() morphEnabled = not morphEnabled; if morphEnabled then local c = LocalPlayer.Character; if c and next(baseVisuals) == nil then trackedChar = c; captureRig(c) end else restoreCharacterVisuals(LocalPlayer.Character) end; syncGui() end))
+table.insert(connections, morphResetBtn.MouseButton1Click:Connect(function() morphEnabled = false; restoreCharacterVisuals(LocalPlayer.Character); if LocalPlayer.Character then applyScale(LocalPlayer.Character, currentScale, true) end; syncGui() end))
+table.insert(connections, coordToggleBtn.MouseButton1Click:Connect(function() coordEnabled = not coordEnabled; if not coordEnabled then coordLabel.Text = "XYZ: KAPALI" end; syncGui() end))
+table.insert(connections, getCoordBtn.MouseButton1Click:Connect(function() local hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart"); if hrp then xBox.Text = string.format("%.1f", hrp.Position.X); yBox.Text = string.format("%.1f", hrp.Position.Y); zBox.Text = string.format("%.1f", hrp.Position.Z) end end))
+table.insert(connections, tpCoordBtn.MouseButton1Click:Connect(function()
+	local x, y, z = tonumber((xBox.Text:gsub(",", "."))), tonumber((yBox.Text:gsub(",", "."))), tonumber((zBox.Text:gsub(",", ".")))
+	local char = LocalPlayer.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	if not (x and y and z and hrp) then return end
+	local wasStuck = stickEnabled
+	clearStick(false)
+	pcall(function() hrp.AssemblyLinearVelocity = Vector3.zero; hrp.CFrame = CFrame.new(x, y, z) end)
+	if wasStuck and anchoredPart and anchoredPart.Parent then
+		task.delay(0.1, function() if stickEnabled and LocalPlayer.Character == char and anchoredPart and anchoredPart.Parent then attachToAnchor(char, anchoredPart) end end)
+	end
+end))
+table.insert(connections, repairBtn.MouseButton1Click:Connect(function() local c = LocalPlayer.Character; if c then repairJoints(c, currentScale); applyScale(c, currentScale, true) end end))
+
+local function cleanup()
+	stickEnabled, morphEnabled, coordEnabled, partLinkEnabled = false, false, false, false
+	clearStick(true); clearPartLink(true); restoreCharacterVisuals(LocalPlayer.Character)
+	currentScale, lastAppliedScale, moveScaleEnabled, fovEnabled = 1.0, -1, false, false
+	for _, c in ipairs(connections) do pcall(function() c:Disconnect() end) end
+	table.clear(connections)
+	if LocalPlayer.Character then applyScale(LocalPlayer.Character, 1.0, true) end
+	local cam = workspace.CurrentCamera; if cam then pcall(function() cam.FieldOfView = baseFov end) end
+	pcall(function() screenGui:Destroy() end)
+end
+table.insert(connections, offBtn.MouseButton1Click:Connect(cleanup))
+env.__ANCHOR_FLAT_CLEANUP = cleanup
+
+table.insert(connections, RunService.Heartbeat:Connect(function()
+	pcall(function()
+		if isRespawning then return end
+		local char = LocalPlayer.Character
+		local hum = char and char:FindFirstChildOfClass("Humanoid")
+		if not char or not hum or hum.Health <= 0 then return end
+		if char ~= trackedChar then
+			trackedChar = char; clearStick(true); morphLocked = false; morphedTargetPart = nil; isRespawning = true
+			task.delay(0.15, function()
+				if LocalPlayer.Character == char then
+					captureRig(char)
+					if autoApplyEnabled and currentScale ~= 1.0 then applyScale(char, currentScale, true) else currentScale = 1.0; applyFov(targetFov); syncGui() end
+				end
+				isRespawning = false
+			end)
+			return
+		end
+		if coordEnabled then
+			local hrp = char:FindFirstChild("HumanoidRootPart")
+			if hrp then local p = hrp.Position; coordLabel.Text = string.format("XYZ: %.1f, %.1f, %.1f", p.X, p.Y, p.Z) end
+		end
+		if partLinkEnabled then
+			ensurePartLink()
+		end
+		if morphEnabled and not morphLocked then
+			local h = getHoveredPart(char)
+			if h then if next(baseVisuals) == nil then captureRig(char) end; if morphIntoPart(char, h) then syncGui() end end
+		end
+		if stickEnabled then
+			if anchoredPart and anchoredPart.Parent then attachToAnchor(char, anchoredPart)
+			else if anchoredPart then clearStick(true); syncGui() end; local t = findTargetPart(char); if t then attachToAnchor(char, t); syncGui() end end
+		end
+		if fovEnabled then applyFov(targetFov) end
+		if currentScale == 1.0 and not (stickEnabled and massLinkEnabled and anchoredPart) then return end
+		applyScale(char, currentScale, false)
+		if hasDetachedLimb(char, currentScale) then repairJoints(char, currentScale) end
+	end)
+end))
+
+syncGui()
