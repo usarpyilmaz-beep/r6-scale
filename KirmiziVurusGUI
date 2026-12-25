@@ -1,0 +1,400 @@
+-- KirmiziVurusGUI (Auto Tool/Fist Detect + Red Hitbox + Length & Damage Control)
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local CoreGui = game:GetService("CoreGui")
+
+local LocalPlayer = Players.LocalPlayer or Players:GetPropertyChangedSignal("LocalPlayer"):Wait()
+local env = (type(getgenv) == "function" and select(1, pcall(getgenv)) and getgenv()) or _G
+for _, k in ipairs({
+	"__KIRMIZI_VURUS_GUI_CLEANUP",
+	"__HITBOX_SIM_GUI_CLEANUP",
+	"__RED_HITBOX_GUI_CLEANUP",
+}) do
+	if type(env[k]) == "function" then pcall(env[k]) end
+end
+
+local function mountGui(sg)
+	local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui") or LocalPlayer:WaitForChild("PlayerGui", 5)
+	if pg then sg.Parent = pg return end
+	if type(gethui) == "function" then
+		local ok, hui = pcall(gethui)
+		if ok and hui then sg.Parent = hui return end
+	end
+	pcall(function() sg.Parent = CoreGui end)
+end
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "KirmiziVurusGUI"
+gui.ResetOnSpawn = false
+gui.IgnoreGuiInset = true
+gui.DisplayOrder = 999999
+mountGui(gui)
+
+local main = Instance.new("Frame")
+main.Size = UDim2.fromOffset(380, 300)
+main.Position = UDim2.fromScale(0.5, 0.5)
+main.AnchorPoint = Vector2.new(0.5, 0.5)
+main.BackgroundColor3 = Color3.fromRGB(24, 24, 28)
+main.BorderSizePixel = 0
+main.Parent = gui
+Instance.new("UICorner", main).CornerRadius = UDim.new(0, 10)
+local stroke = Instance.new("UIStroke", main)
+stroke.Color = Color3.fromRGB(220, 45, 55)
+stroke.Thickness = 1.5
+
+local top = Instance.new("Frame")
+top.Size = UDim2.new(1, 0, 0, 38)
+top.BackgroundColor3 = Color3.fromRGB(34, 34, 40)
+top.BorderSizePixel = 0
+top.Parent = main
+Instance.new("UICorner", top).CornerRadius = UDim.new(0, 10)
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -80, 1, 0)
+title.Position = UDim2.fromOffset(12, 0)
+title.BackgroundTransparency = 1
+title.Text = "KIRMIZI VURUS GUI"
+title.TextColor3 = Color3.fromRGB(255, 95, 105)
+title.Font = Enum.Font.GothamBold
+title.TextSize = 13
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Parent = top
+
+local closeBtn = Instance.new("TextButton")
+closeBtn.Size = UDim2.fromOffset(30, 24)
+closeBtn.Position = UDim2.new(1, -38, 0.5, -12)
+closeBtn.BackgroundColor3 = Color3.fromRGB(165, 38, 48)
+closeBtn.Text = "X"
+closeBtn.TextColor3 = Color3.new(1, 1, 1)
+closeBtn.Font = Enum.Font.GothamBold
+closeBtn.TextSize = 12
+closeBtn.BorderSizePixel = 0
+closeBtn.Parent = top
+Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(0, 5)
+
+local dragging, dragStart, startPos = false, nil, nil
+local connList = {}
+table.insert(connList, top.InputBegan:Connect(function(i)
+	if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+		dragging = true; dragStart = i.Position; startPos = main.Position
+	end
+end))
+table.insert(connList, UserInputService.InputChanged:Connect(function(i)
+	if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+		local d = i.Position - dragStart
+		main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+	end
+end))
+table.insert(connList, UserInputService.InputEnded:Connect(function(i)
+	if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then dragging = false end
+end))
+
+local detectedLbl = Instance.new("TextLabel")
+detectedLbl.Size = UDim2.new(1, -24, 0, 28)
+detectedLbl.Position = UDim2.fromOffset(12, 48)
+detectedLbl.BackgroundColor3 = Color3.fromRGB(36, 36, 44)
+detectedLbl.Text = "Algılanan: Yok"
+detectedLbl.TextColor3 = Color3.fromRGB(230, 230, 240)
+detectedLbl.Font = Enum.Font.GothamMedium
+detectedLbl.TextSize = 12
+detectedLbl.Parent = main
+Instance.new("UICorner", detectedLbl).CornerRadius = UDim.new(0, 6)
+
+local function makeInputRow(y, labelText, defaultVal)
+	local lbl = Instance.new("TextLabel")
+	lbl.Size = UDim2.fromOffset(150, 30)
+	lbl.Position = UDim2.fromOffset(12, y)
+	lbl.BackgroundTransparency = 1
+	lbl.Text = labelText
+	lbl.TextColor3 = Color3.fromRGB(215, 215, 225)
+	lbl.Font = Enum.Font.GothamMedium
+	lbl.TextSize = 12
+	lbl.TextXAlignment = Enum.TextXAlignment.Left
+	lbl.Parent = main
+
+	local box = Instance.new("TextBox")
+	box.Size = UDim2.fromOffset(105, 30)
+	box.Position = UDim2.fromOffset(170, y)
+	box.BackgroundColor3 = Color3.fromRGB(16, 16, 20)
+	box.TextColor3 = Color3.fromRGB(255, 110, 120)
+	box.Text = tostring(defaultVal)
+	box.Font = Enum.Font.Code
+	box.TextSize = 12
+	box.ClearTextOnFocus = false
+	box.Parent = main
+	Instance.new("UICorner", box).CornerRadius = UDim.new(0, 6)
+
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.fromOffset(76, 30)
+	btn.Position = UDim2.fromOffset(286, y)
+	btn.BackgroundColor3 = Color3.fromRGB(205, 40, 55)
+	btn.Text = "Uygula"
+	btn.TextColor3 = Color3.new(1, 1, 1)
+	btn.Font = Enum.Font.GothamBold
+	btn.TextSize = 11
+	btn.BorderSizePixel = 0
+	btn.Parent = main
+	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
+	return box, btn
+end
+
+local lenBox, lenBtn = makeInputRow(88, "Hitbox Uzunluğu:", 14)
+local dmgBox, dmgBtn = makeInputRow(128, "Hasar (Yerel):", 50)
+
+local toggleBtn = Instance.new("TextButton")
+toggleBtn.Size = UDim2.new(1, -24, 0, 38)
+toggleBtn.Position = UDim2.fromOffset(12, 174)
+toggleBtn.BackgroundColor3 = Color3.fromRGB(60, 60, 72)
+toggleBtn.Text = "Kırmızı Hitbox: KAPALI"
+toggleBtn.TextColor3 = Color3.new(1, 1, 1)
+toggleBtn.Font = Enum.Font.GothamBold
+toggleBtn.TextSize = 13
+toggleBtn.BorderSizePixel = 0
+toggleBtn.Parent = main
+Instance.new("UICorner", toggleBtn).CornerRadius = UDim.new(0, 8)
+
+local statusLbl = Instance.new("TextLabel")
+statusLbl.Size = UDim2.new(1, -24, 0, 62)
+statusLbl.Position = UDim2.fromOffset(12, 224)
+statusLbl.BackgroundTransparency = 1
+statusLbl.TextWrapped = true
+statusLbl.Text = "Durum: Beklemede"
+statusLbl.TextColor3 = Color3.fromRGB(185, 185, 200)
+statusLbl.Font = Enum.Font.Gotham
+statusLbl.TextSize = 11
+statusLbl.TextXAlignment = Enum.TextXAlignment.Left
+statusLbl.Parent = main
+
+local enabled = false
+local hitboxLength = 14
+local targetDamage = 50
+local activeKey = "NONE"
+local activeTool = nil
+local origParts = {}
+local boxes = {}
+local charConns = {}
+
+local function clearCharConns()
+	for _, c in ipairs(charConns) do pcall(function() c:Disconnect() end) end
+	table.clear(charConns)
+end
+
+local function clearBoxes()
+	for _, b in ipairs(boxes) do pcall(function() b:Destroy() end) end
+	table.clear(boxes)
+end
+
+local function restoreParts()
+	for part, data in pairs(origParts) do
+		if part and part.Parent then
+			pcall(function()
+				part.Size = data.Size
+				part.Transparency = data.Transparency
+				part.Massless = data.Massless
+			end)
+		end
+	end
+	table.clear(origParts)
+	clearBoxes()
+end
+
+local function detectCombatSource()
+	local char = LocalPlayer.Character
+	if not char then return nil, "NONE", "Karakter yok" end
+
+	for _, obj in ipairs(char:GetChildren()) do
+		if obj:IsA("Tool") then
+			return obj, "TOOL:" .. obj:GetDebugId(), "Tool: " .. obj.Name
+		end
+	end
+
+	local fistNames = { "RightHand", "LeftHand", "Right Arm", "Left Arm" }
+	local hands = {}
+	for _, n in ipairs(fistNames) do
+		local p = char:FindFirstChild(n)
+		if p and p:IsA("BasePart") then table.insert(hands, p) end
+	end
+	if #hands > 0 then
+		return hands, "HANDS", "Yumruk / El Modu"
+	end
+	return nil, "NONE", "Yok (Kılıç / Yumruk al)"
+end
+
+local function applyDamageLocal(source, dmg)
+	local targets = {}
+	if typeof(source) == "Instance" then
+		table.insert(targets, source)
+	end
+	if LocalPlayer.Character then
+		table.insert(targets, LocalPlayer.Character)
+	end
+
+	local keywords = { "dmg", "damage", "power", "strength", "atk", "attack" }
+	local changed = 0
+
+	for _, root in ipairs(targets) do
+		for _, desc in ipairs(root:GetDescendants()) do
+			local lower = string.lower(desc.Name)
+			for _, k in ipairs(keywords) do
+				if string.find(lower, k, 1, true) then
+					if desc:IsA("NumberValue") or desc:IsA("IntValue") then
+						if pcall(function() desc.Value = dmg end) then changed += 1 end
+					end
+					break
+				end
+			end
+		end
+		for attrName in pairs(root:GetAttributes()) do
+			local lower = string.lower(attrName)
+			for _, k in ipairs(keywords) do
+				if string.find(lower, k, 1, true) then
+					if pcall(function() root:SetAttribute(attrName, dmg) end) then changed += 1 end
+					break
+				end
+			end
+		end
+	end
+	return changed
+end
+
+local function attachRedBox(part)
+	local sb = Instance.new("SelectionBox")
+	sb.Name = "KirmiziVurusBox"
+	sb.Adornee = part
+	sb.Color3 = Color3.fromRGB(255, 35, 50)
+	sb.LineThickness = 0.08
+	sb.SurfaceColor3 = Color3.fromRGB(255, 35, 50)
+	sb.SurfaceTransparency = 0.72
+	sb.Parent = gui
+	table.insert(boxes, sb)
+end
+
+local function applyHitboxAndDmg(force)
+	local src, key, label = detectCombatSource()
+	detectedLbl.Text = "Algılanan: " .. label
+
+	if not enabled then
+		if force then restoreParts() end
+		activeTool, activeKey = src, key
+		return
+	end
+
+	if not src then
+		restoreParts()
+		activeTool, activeKey = nil, "NONE"
+		statusLbl.Text = "Durum: Hedef parça bulunamadı."
+		return
+	end
+
+	if force or key ~= activeKey or next(origParts) == nil then
+		restoreParts()
+		activeTool, activeKey = src, key
+
+		local parts = {}
+		if typeof(src) == "Instance" and src:IsA("Tool") then
+			for _, d in ipairs(src:GetDescendants()) do
+				if d:IsA("BasePart") and (d.Name == "Handle" or string.find(string.lower(d.Name), "hitbox", 1, true) or string.find(string.lower(d.Name), "blade", 1, true)) then
+					table.insert(parts, d)
+				end
+			end
+			if #parts == 0 then
+				local h = src:FindFirstChild("Handle")
+				if h and h:IsA("BasePart") then table.insert(parts, h) end
+			end
+		elseif type(src) == "table" then
+			parts = src
+		end
+
+		local resized = 0
+		for _, p in ipairs(parts) do
+			origParts[p] = { Size = p.Size, Transparency = p.Transparency, Massless = p.Massless }
+			local ok = pcall(function()
+				p.Massless = true
+				p.Size = Vector3.new(math.clamp(hitboxLength * 0.55, 2, 30), math.clamp(hitboxLength * 0.55, 2, 30), hitboxLength)
+				p.Transparency = 0.65
+			end)
+			if ok then resized += 1 end
+			attachRedBox(p)
+		end
+
+		local dmgChanged = applyDamageLocal(src, targetDamage)
+		statusLbl.Text = string.format("Parça: %d | Yerel Hasar Alanı: %d\nNot: FE sunucusu hasarı/boyutu geri alabilir.", resized, dmgChanged)
+	end
+end
+
+local function hookCharacter(char)
+	clearCharConns()
+	if not char then return end
+	table.insert(charConns, char.ChildAdded:Connect(function(obj)
+		if obj:IsA("Tool") then
+			task.wait(0.05)
+			applyHitboxAndDmg(true)
+		end
+	end))
+	table.insert(charConns, char.ChildRemoved:Connect(function(obj)
+		if obj:IsA("Tool") then
+			task.wait(0.05)
+			applyHitboxAndDmg(true)
+		end
+	end))
+end
+
+table.insert(connList, LocalPlayer.CharacterAdded:Connect(function(char)
+	hookCharacter(char)
+	task.wait(0.2)
+	applyHitboxAndDmg(true)
+end))
+if LocalPlayer.Character then hookCharacter(LocalPlayer.Character) end
+
+table.insert(connList, lenBtn.MouseButton1Click:Connect(function()
+	local v = tonumber((lenBox.Text or ""):gsub(",", "."))
+	if v then
+		hitboxLength = math.clamp(v, 1, 80)
+		lenBox.Text = tostring(hitboxLength)
+		applyHitboxAndDmg(true)
+	end
+end))
+
+table.insert(connList, dmgBtn.MouseButton1Click:Connect(function()
+	local v = tonumber((dmgBox.Text or ""):gsub(",", "."))
+	if v then
+		targetDamage = math.clamp(v, 0, 1000000000)
+		dmgBox.Text = tostring(targetDamage)
+		local n = applyDamageLocal(activeTool, targetDamage)
+		statusLbl.Text = string.format("Hasar denendi (%s) -> %d alan güncellendi.", tostring(targetDamage), n)
+	end
+end))
+
+table.insert(connList, toggleBtn.MouseButton1Click:Connect(function()
+	enabled = not enabled
+	toggleBtn.Text = enabled and "Kırmızı Hitbox: AÇIK" or "Kırmızı Hitbox: KAPALI"
+	toggleBtn.BackgroundColor3 = enabled and Color3.fromRGB(205, 40, 55) or Color3.fromRGB(60, 60, 72)
+	applyHitboxAndDmg(true)
+end))
+
+local accum = 0
+table.insert(connList, RunService.Heartbeat:Connect(function(dt)
+	accum += dt
+	if accum >= 0.5 then
+		accum = 0
+		local _, key, label = detectCombatSource()
+		detectedLbl.Text = "Algılanan: " .. label
+		if enabled and key ~= activeKey then
+			applyHitboxAndDmg(true)
+		end
+	end
+end))
+
+local function cleanup()
+	enabled = false
+	clearCharConns()
+	for _, c in ipairs(connList) do pcall(function() c:Disconnect() end) end
+	table.clear(connList)
+	restoreParts()
+	pcall(function() gui:Destroy() end)
+end
+
+closeBtn.MouseButton1Click:Connect(cleanup)
+env.__KIRMIZI_VURUS_GUI_CLEANUP = cleanup
+applyHitboxAndDmg(true)
