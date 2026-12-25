@@ -1,0 +1,1049 @@
+-- hahahahub (Win11 Settings Card UI - 100 Scripts + Luck/Power + Handle/Player Hitbox - No Walk/Jump/Fly)
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Lighting = game:GetService("Lighting")
+local UserInputService = game:GetService("UserInputService")
+local VirtualUser = game:GetService("VirtualUser")
+local TeleportService = game:GetService("TeleportService")
+local SoundService = game:GetService("SoundService")
+local CoreGui = game:GetService("CoreGui")
+
+local LocalPlayer = Players.LocalPlayer or Players:GetPropertyChangedSignal("LocalPlayer"):Wait()
+local env = (type(getgenv) == "function" and select(1, pcall(getgenv)) and getgenv()) or _G
+for _, k in ipairs({
+	"__WIN11_SCANNER_CLEANUP",
+	"__BOBLOX11_HUB_CLEANUP",
+	"__BOBLOX11_HUB_WIN11_CLEANUP",
+	"__GRUNDAB_CLEANUP",
+	"__HOLDUPWITAMINT_CLEANUP",
+	"__HAHAHAHUB_CLEANUP",
+}) do
+	if type(env[k]) == "function" then pcall(env[k]) end
+end
+
+local MIN_VAL, MAX_VAL = 0, 1000000000
+local MIN_HB, MAX_HB = 1, 80
+local connections = {}
+
+local function getGuiParent()
+	local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui")
+	if pg then return pg end
+	if type(gethui) == "function" then
+		local ok, hui = pcall(gethui)
+		if ok and hui then return hui end
+	end
+	local okCore = pcall(function()
+		local f = Instance.new("Folder")
+		f.Parent = CoreGui
+		f:Destroy()
+	end)
+	return okCore and CoreGui or LocalPlayer:WaitForChild("PlayerGui", 5) or CoreGui
+end
+
+local origCam = workspace.CurrentCamera
+local origWorld = {
+	ClockTime = Lighting.ClockTime,
+	Brightness = Lighting.Brightness,
+	FogEnd = Lighting.FogEnd,
+	FogStart = Lighting.FogStart,
+	GlobalShadows = Lighting.GlobalShadows,
+	ExposureCompensation = Lighting.ExposureCompensation,
+	Gravity = workspace.Gravity,
+	FieldOfView = origCam and origCam.FieldOfView or 70,
+}
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "hahahahub"
+gui.ResetOnSpawn = false
+gui.IgnoreGuiInset = true
+gui.DisplayOrder = 999999
+pcall(function() gui.Parent = getGuiParent() end)
+if not gui.Parent then gui.Parent = CoreGui end
+
+local main = Instance.new("Frame")
+main.Size = UDim2.fromOffset(820, 500)
+main.Position = UDim2.fromScale(0.5, 0.5)
+main.AnchorPoint = Vector2.new(0.5, 0.5)
+main.BackgroundColor3 = Color3.fromRGB(32, 32, 32)
+main.BorderSizePixel = 0
+main.Parent = gui
+Instance.new("UICorner", main).CornerRadius = UDim.new(0, 10)
+local mainStroke = Instance.new("UIStroke", main)
+mainStroke.Color = Color3.fromRGB(64, 64, 64)
+mainStroke.Thickness = 1
+
+-- Top Title + Search Bar
+local topBar = Instance.new("Frame")
+topBar.Size = UDim2.new(1, 0, 0, 44)
+topBar.BackgroundColor3 = Color3.fromRGB(28, 28, 28)
+topBar.BorderSizePixel = 0
+topBar.Parent = main
+Instance.new("UICorner", topBar).CornerRadius = UDim.new(0, 10)
+
+local backLbl = Instance.new("TextLabel")
+backLbl.Size = UDim2.fromOffset(145, 44)
+backLbl.Position = UDim2.fromOffset(14, 0)
+backLbl.BackgroundTransparency = 1
+backLbl.Text = "←  hahahahub"
+backLbl.TextColor3 = Color3.fromRGB(220, 220, 220)
+backLbl.Font = Enum.Font.GothamMedium
+backLbl.TextSize = 12
+backLbl.TextXAlignment = Enum.TextXAlignment.Left
+backLbl.Parent = topBar
+
+local topSearch = Instance.new("TextBox")
+topSearch.Size = UDim2.fromOffset(320, 28)
+topSearch.Position = UDim2.new(0.5, -160, 0.5, -14)
+topSearch.BackgroundColor3 = Color3.fromRGB(54, 54, 54)
+topSearch.TextColor3 = Color3.fromRGB(240, 240, 240)
+topSearch.PlaceholderText = "Bir ayar veya script bulun"
+topSearch.Text = ""
+topSearch.Font = Enum.Font.Gotham
+topSearch.TextSize = 12
+topSearch.ClearTextOnFocus = false
+topSearch.BorderSizePixel = 0
+topSearch.Parent = topBar
+Instance.new("UICorner", topSearch).CornerRadius = UDim.new(0, 14)
+
+local function makeWinBtn(txt, offsetX, bg, fn)
+	local b = Instance.new("TextButton")
+	b.Size = UDim2.fromOffset(36, 28)
+	b.Position = UDim2.new(1, offsetX, 0.5, -14)
+	b.BackgroundColor3 = bg
+	b.Text = txt
+	b.TextColor3 = Color3.new(1, 1, 1)
+	b.Font = Enum.Font.GothamBold
+	b.TextSize = 12
+	b.BorderSizePixel = 0
+	b.Parent = topBar
+	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 5)
+	table.insert(connections, b.MouseButton1Click:Connect(fn))
+end
+
+local isMax = false
+local normalSize, normalPos = main.Size, main.Position
+makeWinBtn("—", -124, Color3.fromRGB(42, 42, 42), function() main.Visible = false end)
+makeWinBtn("□", -84, Color3.fromRGB(42, 42, 42), function()
+	isMax = not isMax
+	if isMax then
+		normalSize, normalPos = main.Size, main.Position
+		main.Size = UDim2.new(1, -24, 1, -24)
+		main.Position = UDim2.fromScale(0.5, 0.5)
+	else
+		main.Size, main.Position = normalSize, normalPos
+	end
+end)
+
+-- Dragging
+local dragging, dragStart, startPos = false, nil, nil
+table.insert(connections, topBar.InputBegan:Connect(function(i)
+	if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+		dragging = true; dragStart = i.Position; startPos = main.Position
+	end
+end))
+table.insert(connections, UserInputService.InputChanged:Connect(function(i)
+	if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+		local d = i.Position - dragStart
+		main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+	end
+end))
+table.insert(connections, UserInputService.InputEnded:Connect(function(i)
+	if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then dragging = false end
+end))
+
+-- Left Sidebar
+local sidebar = Instance.new("Frame")
+sidebar.Size = UDim2.new(0, 225, 1, -52)
+sidebar.Position = UDim2.fromOffset(0, 48)
+sidebar.BackgroundColor3 = Color3.fromRGB(32, 32, 32)
+sidebar.BorderSizePixel = 0
+sidebar.Parent = main
+
+local profileCard = Instance.new("Frame")
+profileCard.Size = UDim2.new(1, -16, 0, 58)
+profileCard.Position = UDim2.fromOffset(8, 4)
+profileCard.BackgroundTransparency = 1
+profileCard.Parent = sidebar
+
+local avatar = Instance.new("Frame")
+avatar.Size = UDim2.fromOffset(42, 42)
+avatar.Position = UDim2.fromOffset(4, 8)
+avatar.BackgroundColor3 = Color3.fromRGB(160, 160, 160)
+avatar.BorderSizePixel = 0
+avatar.Parent = profileCard
+Instance.new("UICorner", avatar).CornerRadius = UDim.new(1, 0)
+
+local pName = Instance.new("TextLabel")
+pName.Size = UDim2.new(1, -56, 0, 20)
+pName.Position = UDim2.fromOffset(54, 8)
+pName.BackgroundTransparency = 1
+pName.Text = LocalPlayer.DisplayName
+pName.TextColor3 = Color3.fromRGB(245, 245, 245)
+pName.Font = Enum.Font.GothamBold
+pName.TextSize = 13
+pName.TextXAlignment = Enum.TextXAlignment.Left
+pName.Parent = profileCard
+
+local pSub = Instance.new("TextLabel")
+pSub.Size = UDim2.new(1, -56, 0, 18)
+pSub.Position = UDim2.fromOffset(54, 28)
+pSub.BackgroundTransparency = 1
+pSub.Text = "@" .. LocalPlayer.Name .. "  •  hahahahub"
+pSub.TextColor3 = Color3.fromRGB(150, 150, 150)
+pSub.Font = Enum.Font.Gotham
+pSub.TextSize = 11
+pSub.TextXAlignment = Enum.TextXAlignment.Left
+pSub.Parent = profileCard
+
+-- Content Area
+local content = Instance.new("Frame")
+content.Size = UDim2.new(1, -237, 1, -56)
+content.Position = UDim2.fromOffset(233, 52)
+content.BackgroundTransparency = 1
+content.Parent = main
+
+local pageTitle = Instance.new("TextLabel")
+pageTitle.Size = UDim2.new(1, -20, 0, 36)
+pageTitle.Position = UDim2.fromOffset(6, 0)
+pageTitle.BackgroundTransparency = 1
+pageTitle.Text = "Giriş"
+pageTitle.TextColor3 = Color3.fromRGB(245, 245, 245)
+pageTitle.Font = Enum.Font.GothamBold
+pageTitle.TextSize = 24
+pageTitle.TextXAlignment = Enum.TextXAlignment.Left
+pageTitle.Parent = content
+
+local pages, navItems = {}, {}
+local function selectTab(name)
+	pageTitle.Text = name
+	for k, p in pairs(pages) do p.Visible = (k == name) end
+	for k, item in pairs(navItems) do
+		local active = (k == name)
+		item.btn.BackgroundColor3 = active and Color3.fromRGB(48, 48, 48) or Color3.fromRGB(32, 32, 32)
+		item.bar.Visible = active
+	end
+end
+
+local navDefs = {
+	{ name = "Giriş", icon = "⌂" },
+	{ name = "100 Scripts", icon = "★" },
+	{ name = "Values", icon = "▤" },
+	{ name = "Remotes", icon = "⇄" },
+	{ name = "Players", icon = "◎" },
+	{ name = "World", icon = "☀" },
+	{ name = "Tools", icon = "⚙" },
+}
+
+for idx, def in ipairs(navDefs) do
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.new(1, -16, 0, 36)
+	btn.Position = UDim2.fromOffset(8, 66 + (idx - 1) * 40)
+	btn.BackgroundColor3 = Color3.fromRGB(32, 32, 32)
+	btn.Text = "    " .. def.icon .. "   " .. def.name
+	btn.TextColor3 = Color3.fromRGB(235, 235, 235)
+	btn.Font = Enum.Font.GothamMedium
+	btn.TextSize = 13
+	btn.TextXAlignment = Enum.TextXAlignment.Left
+	btn.BorderSizePixel = 0
+	btn.Parent = sidebar
+	Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 6)
+
+	local bar = Instance.new("Frame")
+	bar.Size = UDim2.fromOffset(3, 18)
+	bar.Position = UDim2.new(0, 2, 0.5, -9)
+	bar.BackgroundColor3 = Color3.fromRGB(76, 194, 255)
+	bar.BorderSizePixel = 0
+	bar.Visible = false
+	bar.Parent = btn
+	Instance.new("UICorner", bar).CornerRadius = UDim.new(1, 0)
+
+	navItems[def.name] = { btn = btn, bar = bar }
+	table.insert(connections, btn.MouseButton1Click:Connect(function() selectTab(def.name) end))
+end
+
+local function makePage(name)
+	local p = Instance.new("Frame")
+	p.Size = UDim2.new(1, -8, 1, -44)
+	p.Position = UDim2.fromOffset(4, 42)
+	p.BackgroundTransparency = 1
+	p.Visible = false
+	p.Parent = content
+	pages[name] = p
+	return p
+end
+
+local function makeCard(parent, y, h, titleTxt, subTxt, showArrow)
+	local card = Instance.new("TextButton")
+	card.Size = UDim2.new(1, 0, 0, h)
+	card.Position = UDim2.fromOffset(0, y)
+	card.BackgroundColor3 = Color3.fromRGB(43, 43, 43)
+	card.Text = ""
+	card.AutoButtonColor = showArrow and true or false
+	card.BorderSizePixel = 0
+	card.Parent = parent
+	Instance.new("UICorner", card).CornerRadius = UDim.new(0, 8)
+	local st = Instance.new("UIStroke", card)
+	st.Color = Color3.fromRGB(58, 58, 58)
+	st.Thickness = 1
+
+	local t = Instance.new("TextLabel")
+	t.Name = "Title"
+	t.Size = UDim2.new(1, -60, 0, 22)
+	t.Position = UDim2.fromOffset(18, 12)
+	t.BackgroundTransparency = 1
+	t.Text = titleTxt
+	t.TextColor3 = Color3.fromRGB(242, 242, 242)
+	t.Font = Enum.Font.GothamBold
+	t.TextSize = 14
+	t.TextXAlignment = Enum.TextXAlignment.Left
+	t.Parent = card
+
+	local s = Instance.new("TextLabel")
+	s.Name = "Sub"
+	s.Size = UDim2.new(1, -60, 0, 18)
+	s.Position = UDim2.fromOffset(18, 34)
+	s.BackgroundTransparency = 1
+	s.Text = subTxt
+	s.TextColor3 = Color3.fromRGB(165, 165, 165)
+	s.Font = Enum.Font.Gotham
+	s.TextSize = 12
+	s.TextXAlignment = Enum.TextXAlignment.Left
+	s.Parent = card
+
+	if showArrow then
+		local ar = Instance.new("TextLabel")
+		ar.Size = UDim2.fromOffset(24, h)
+		ar.Position = UDim2.new(1, -30, 0, 0)
+		ar.BackgroundTransparency = 1
+		ar.Text = "›"
+		ar.TextColor3 = Color3.fromRGB(190, 190, 190)
+		ar.Font = Enum.Font.Gotham
+		ar.TextSize = 20
+		ar.Parent = card
+	end
+	return card
+end
+
+local function makeScroll(parent, yOffset, hOffset)
+	local sc = Instance.new("ScrollingFrame")
+	sc.Size = UDim2.new(1, 0, 1, hOffset or -48)
+	sc.Position = UDim2.fromOffset(0, yOffset or 48)
+	sc.BackgroundColor3 = Color3.fromRGB(27, 27, 27)
+	sc.BorderSizePixel = 0
+	sc.ScrollBarThickness = 5
+	sc.CanvasSize = UDim2.fromOffset(0, 0)
+	sc.Parent = parent
+	Instance.new("UICorner", sc).CornerRadius = UDim.new(0, 8)
+	local l = Instance.new("UIListLayout", sc)
+	l.Padding = UDim.new(0, 5)
+	l.SortOrder = Enum.SortOrder.LayoutOrder
+	local pd = Instance.new("UIPadding", sc)
+	pd.PaddingTop = UDim.new(0, 7); pd.PaddingLeft = UDim.new(0, 8)
+	pd.PaddingRight = UDim.new(0, 8); pd.PaddingBottom = UDim.new(0, 7)
+	return sc
+end
+
+local function copyClip(v)
+	if type(setclipboard) == "function" then pcall(setclipboard, tostring(v)) end
+end
+
+local function ensureFx(className, name)
+	local cur = Lighting:FindFirstChild(name)
+	if cur and cur:IsA(className) then return cur end
+	local obj = Instance.new(className)
+	obj.Name = name
+	obj.Parent = Lighting
+	return obj
+end
+
+-- Hitbox / Handle / Luck / Power helpers
+local origParts = {}
+local hitboxLength = 12
+local playerHitboxOn = false
+local weaponHitboxOn = false
+
+local function recordPart(part)
+	if part and part:IsA("BasePart") and not origParts[part] then
+		origParts[part] = {
+			Size = part.Size,
+			Transparency = part.Transparency,
+			Massless = part.Massless,
+		}
+	end
+end
+
+local function restorePart(part)
+	local saved = origParts[part]
+	if part and part.Parent and saved then
+		pcall(function()
+			part.Size = saved.Size
+			part.Transparency = saved.Transparency
+			part.Massless = saved.Massless
+		end)
+	end
+	origParts[part] = nil
+end
+
+local function findEquippedDamageTool()
+	local char = LocalPlayer.Character
+	if not char then return nil end
+	for _, obj in ipairs(char:GetChildren()) do
+		if obj:IsA("Tool") then
+			local hasDamageHint = obj:FindFirstChild("Damage", true) or obj:FindFirstChild("Hitbox", true) or obj:FindFirstChild("Handle", true)
+			if hasDamageHint then
+				return obj
+			end
+		end
+	end
+	return nil
+end
+
+local function applyWeaponHandleHitbox(enabled)
+	weaponHitboxOn = enabled
+	local tool = findEquippedDamageTool()
+	if not tool then return end
+
+	for _, obj in ipairs(tool:GetDescendants()) do
+		if obj:IsA("BasePart") and (obj.Name == "Handle" or string.find(string.lower(obj.Name), "hitbox", 1, true) or string.find(string.lower(obj.Name), "blade", 1, true)) then
+			if enabled then
+				recordPart(obj)
+				pcall(function()
+					obj.Massless = true
+					obj.Size = Vector3.new(math.clamp(hitboxLength * 0.45, 2, 30), math.clamp(hitboxLength * 0.45, 2, 30), hitboxLength)
+					obj.Transparency = 0.75
+				end)
+			else
+				restorePart(obj)
+			end
+		end
+	end
+end
+
+local function setPlayerHitbox(enabled)
+	playerHitboxOn = enabled
+	local targetSize = Vector3.new(hitboxLength, hitboxLength, hitboxLength)
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr == LocalPlayer then continue end
+		local hrp = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
+		if hrp and hrp:IsA("BasePart") then
+			if enabled then
+				recordPart(hrp)
+				pcall(function()
+					hrp.Size = targetSize
+					hrp.Transparency = 0.75
+				end)
+			else
+				restorePart(hrp)
+			end
+		end
+	end
+end
+
+local function refreshHitboxes()
+	if playerHitboxOn then setPlayerHitbox(true) end
+	if weaponHitboxOn then applyWeaponHandleHitbox(true) end
+end
+
+local function resetAllHitboxes()
+	playerHitboxOn = false
+	weaponHitboxOn = false
+	for part in pairs(origParts) do
+		restorePart(part)
+	end
+end
+
+local function boostLocalStats(mult)
+	local keywords = { "luck", "sans", "şans", "power", "guc", "güç", "strength", "dmg", "damage" }
+	for _, root in ipairs({ LocalPlayer, ReplicatedStorage }) do
+		for _, v in ipairs(root:GetDescendants()) do
+			if v:IsA("NumberValue") or v:IsA("IntValue") then
+				local n = string.lower(v.Name)
+				for _, k in ipairs(keywords) do
+					if string.find(n, k, 1, true) then
+						pcall(function() v.Value = math.clamp(v.Value * mult, MIN_VAL, MAX_VAL) end)
+						break
+					end
+				end
+			end
+		end
+	end
+end
+
+-- 1) Giriş
+local pHome = makePage("Giriş")
+local hero = Instance.new("Frame")
+hero.Size = UDim2.new(1, 0, 0, 86)
+hero.BackgroundColor3 = Color3.fromRGB(43, 43, 43)
+hero.BorderSizePixel = 0
+hero.Parent = pHome
+Instance.new("UICorner", hero).CornerRadius = UDim.new(0, 8)
+
+local heroThumb = Instance.new("Frame")
+heroThumb.Size = UDim2.fromOffset(118, 62)
+heroThumb.Position = UDim2.fromOffset(12, 12)
+heroThumb.BackgroundColor3 = Color3.fromRGB(14, 14, 14)
+heroThumb.BorderSizePixel = 0
+heroThumb.Parent = hero
+Instance.new("UICorner", heroThumb).CornerRadius = UDim.new(0, 6)
+
+local heroTitle = Instance.new("TextLabel")
+heroTitle.Size = UDim2.new(1, -150, 0, 24)
+heroTitle.Position = UDim2.fromOffset(142, 18)
+heroTitle.BackgroundTransparency = 1
+heroTitle.Text = LocalPlayer.DisplayName
+heroTitle.TextColor3 = Color3.fromRGB(245, 245, 245)
+heroTitle.Font = Enum.Font.GothamBold
+heroTitle.TextSize = 18
+heroTitle.TextXAlignment = Enum.TextXAlignment.Left
+heroTitle.Parent = hero
+
+local heroSub = Instance.new("TextLabel")
+heroSub.Size = UDim2.new(1, -150, 0, 20)
+heroSub.Position = UDim2.fromOffset(142, 44)
+heroSub.BackgroundTransparency = 1
+heroSub.Text = "@" .. LocalPlayer.Name .. "  •  hahahahub (100 Scripts)"
+heroSub.TextColor3 = Color3.fromRGB(165, 165, 165)
+heroSub.Font = Enum.Font.Gotham
+heroSub.TextSize = 12
+heroSub.TextXAlignment = Enum.TextXAlignment.Left
+heroSub.Parent = hero
+
+table.insert(connections, LocalPlayer:GetPropertyChangedSignal("DisplayName"):Connect(function()
+	pName.Text = LocalPlayer.DisplayName
+	heroTitle.Text = LocalPlayer.DisplayName
+end))
+
+local recTitle = Instance.new("TextLabel")
+recTitle.Size = UDim2.new(1, 0, 0, 24)
+recTitle.Position = UDim2.fromOffset(0, 102)
+recTitle.BackgroundTransparency = 1
+recTitle.Text = "Önerilen ayarlar"
+recTitle.TextColor3 = Color3.fromRGB(235, 235, 235)
+recTitle.Font = Enum.Font.GothamBold
+recTitle.TextSize = 15
+recTitle.TextXAlignment = Enum.TextXAlignment.Left
+recTitle.Parent = pHome
+
+local cScripts = makeCard(pHome, 134, 62, "100 Scripts Hub", "Aranabilir 100 hazır script kartı", true)
+local cValues  = makeCard(pHome, 202, 62, "Value Scanner (0 - 1B)", "Şans, güç ve diğer değerleri tara / düzenle", true)
+local cTools   = makeCard(pHome, 270, 62, "Handle & Hitbox Kontrolü", "Hasar verici Handle, uzunluk ve sıfırlama", true)
+table.insert(connections, cScripts.MouseButton1Click:Connect(function() selectTab("100 Scripts") end))
+table.insert(connections, cValues.MouseButton1Click:Connect(function() selectTab("Values") end))
+table.insert(connections, cTools.MouseButton1Click:Connect(function() selectTab("Tools") end))
+
+-- Shared Lightning
+local lastStrike = 0
+local function strikeLightning(radiusMul)
+	local now = os.clock()
+	if now - lastStrike < 0.35 then return end
+	lastStrike = now
+
+	local cam = workspace.CurrentCamera
+	local origin = (cam and cam.CFrame.Position) or Vector3.new(0, 50, 0)
+	local dir = (cam and cam.CFrame.LookVector) or Vector3.new(0, 0, -1)
+
+	local rp = RaycastParams.new()
+	rp.FilterType = Enum.RaycastFilterType.Exclude
+	if LocalPlayer.Character then rp.FilterDescendantsInstances = { LocalPlayer.Character } end
+
+	local hit = workspace:Raycast(origin, dir * 240, rp)
+	local targetPos = hit and hit.Position or (origin + dir * 45)
+
+	local bolt = Instance.new("Part")
+	bolt.Name = "hahahahub_LightningBolt"
+	bolt.Anchored = true; bolt.CanCollide = false
+	bolt.Material = Enum.Material.Neon
+	bolt.Color = Color3.fromRGB(145, 225, 255)
+	bolt.Size = Vector3.new(1.3, 140, 1.3)
+	bolt.CFrame = CFrame.new(targetPos + Vector3.new(0, 70, 0))
+	bolt.Parent = workspace
+
+	local flash = Instance.new("PointLight")
+	flash.Color = Color3.fromRGB(170, 235, 255)
+	flash.Brightness = 12; flash.Range = 55; flash.Parent = bolt
+
+	local radius = 26 * (radiusMul or 1)
+	for _, obj in ipairs(workspace:GetDescendants()) do
+		if obj:IsA("BasePart") and not obj.Anchored and obj ~= bolt then
+			if LocalPlayer.Character and obj:IsDescendantOf(LocalPlayer.Character) then continue end
+			local delta = obj.Position - targetPos
+			local dist = delta.Magnitude
+			if dist <= radius then
+				local unit = dist > 0.05 and delta.Unit or Vector3.new(0, 1, 0)
+				local falloff = 1 - (dist / radius)
+				local power = math.clamp(obj.AssemblyMass * 110 * falloff + 180 * falloff, 60, 1800)
+				pcall(function() obj:ApplyImpulse((unit * 0.65 + Vector3.new(0, 0.85, 0)).Unit * power) end)
+			end
+		end
+	end
+	task.delay(0.18, function() pcall(function() bolt:Destroy() end) end)
+end
+
+-- 2) 100 Scripts
+local pScripts = makePage("100 Scripts")
+local sScroll = makeScroll(pScripts, 0, -4)
+local scriptItems = {}
+local antiAfkOn = false
+
+local baseScripts = {
+	{ "Hasar Verici Handle Hitbox (Aç/Kapat)", function() applyWeaponHandleHitbox(not weaponHitboxOn) end },
+	{ "Oyuncu Hitbox (Aç/Kapat)", function() setPlayerHitbox(not playerHitboxOn) end },
+	{ "Tüm Hitboxları Sıfırla", function() resetAllHitboxes() end },
+	{ "Şans & Güç x2 (Yerel)", function() boostLocalStats(2) end },
+	{ "Şans & Güç x10 (Yerel)", function() boostLocalStats(10) end },
+	{ "Yıldırım Çaktır", function() strikeLightning(1) end },
+	{ "Mega Yıldırım (1.8x)", function() strikeLightning(1.8) end },
+	{ "Fullbright Gündüz", function() Lighting.ClockTime = 14; Lighting.Brightness = 2; Lighting.GlobalShadows = false end },
+	{ "Gece Modu", function() Lighting.ClockTime = 0; Lighting.Brightness = 0.5; Lighting.GlobalShadows = true end },
+	{ "Gün Batımı", function() Lighting.ClockTime = 18.2; Lighting.Brightness = 1.5 end },
+	{ "Şafak Vakti", function() Lighting.ClockTime = 6.2; Lighting.Brightness = 1.4 end },
+	{ "Sisi Kaldır", function() Lighting.FogEnd = 100000; Lighting.FogStart = 90000 end },
+	{ "Düşük Yerçekimi (50)", function() workspace.Gravity = 50 end },
+	{ "Normal Yerçekimi (196.2)", function() workspace.Gravity = 196.2 end },
+	{ "Yüksek Yerçekimi (280)", function() workspace.Gravity = 280 end },
+	{ "FOV 90", function() if workspace.CurrentCamera then workspace.CurrentCamera.FieldOfView = 90 end end },
+	{ "FOV Reset", function() if workspace.CurrentCamera then workspace.CurrentCamera.FieldOfView = origWorld.FieldOfView end end },
+	{ "Bloom Aç", function() local e = ensureFx("BloomEffect", "hahahahub_Bloom"); e.Intensity = 1.1; e.Enabled = true end },
+	{ "Bloom Kapat", function() local e = Lighting:FindFirstChild("hahahahub_Bloom"); if e then e.Enabled = false end end },
+	{ "Blur Aç", function() local e = ensureFx("BlurEffect", "hahahahub_Blur"); e.Size = 7; e.Enabled = true end },
+	{ "Blur Kapat", function() local e = Lighting:FindFirstChild("hahahahub_Blur"); if e then e.Enabled = false end end },
+	{ "ColorCorrection Aç", function() local e = ensureFx("ColorCorrectionEffect", "hahahahub_CC"); e.Saturation = 0.4; e.Enabled = true end },
+	{ "ColorCorrection Kapat", function() local e = Lighting:FindFirstChild("hahahahub_CC"); if e then e.Enabled = false end end },
+	{ "SunRays Aç", function() local e = ensureFx("SunRaysEffect", "hahahahub_Sun"); e.Intensity = 0.3; e.Enabled = true end },
+	{ "SunRays Kapat", function() local e = Lighting:FindFirstChild("hahahahub_Sun"); if e then e.Enabled = false end end },
+	{ "Dünyayı Sıfırla", function()
+		Lighting.ClockTime = origWorld.ClockTime; Lighting.Brightness = origWorld.Brightness
+		Lighting.FogEnd = origWorld.FogEnd; Lighting.FogStart = origWorld.FogStart
+		Lighting.GlobalShadows = origWorld.GlobalShadows; Lighting.ExposureCompensation = origWorld.ExposureCompensation
+		workspace.Gravity = origWorld.Gravity
+		if workspace.CurrentCamera then workspace.CurrentCamera.FieldOfView = origWorld.FieldOfView end
+	end },
+	{ "Anti-AFK Toggle", function() antiAfkOn = not antiAfkOn end },
+	{ "Kamerayı Kendine Al", function()
+		local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+		if hum and workspace.CurrentCamera then workspace.CurrentCamera.CameraSubject = hum end
+	end },
+	{ "Copy Username", function() copyClip(LocalPlayer.Name) end },
+	{ "Copy DisplayName", function() copyClip(LocalPlayer.DisplayName) end },
+	{ "Copy UserId", function() copyClip(LocalPlayer.UserId) end },
+	{ "Copy PlaceId", function() copyClip(game.PlaceId) end },
+	{ "Copy JobId", function() copyClip(game.JobId) end },
+	{ "Copy Player Count", function() copyClip(#Players:GetPlayers()) end },
+	{ "Rejoin Server", function() pcall(function() TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, LocalPlayer) end) end },
+	{ "Audio Mute Toggle", function()
+		pcall(function()
+			for _, s in ipairs(workspace:GetDescendants()) do
+				if s:IsA("Sound") then s.Volume = (s.Volume > 0) and 0 or 0.5 end
+			end
+		end)
+	end },
+	{ "Workspace Count Copy", function() copyClip("WS=" .. #workspace:GetDescendants()) end },
+	{ "RS Count Copy", function() copyClip("RS=" .. #ReplicatedStorage:GetDescendants()) end },
+	{ "Remotes Count Copy", function()
+		local c = 0
+		for _, o in ipairs(ReplicatedStorage:GetDescendants()) do
+			if o:IsA("RemoteEvent") or o:IsA("RemoteFunction") then c += 1 end
+		end
+		copyClip("Remotes=" .. c)
+	end },
+}
+
+while #baseScripts < 100 do
+	local n = #baseScripts + 1
+	local kind = n % 4
+	if kind == 0 then
+		table.insert(baseScripts, { "Shock Pulse #" .. n, function() strikeLightning(0.75 + (n % 3) * 0.2) end })
+	elseif kind == 1 then
+		table.insert(baseScripts, { "Copy Tag #" .. n, function() copyClip("hahahahub#" .. n .. ":" .. LocalPlayer.Name) end })
+	elseif kind == 2 then
+		table.insert(baseScripts, { "Clock Preset #" .. n, function() Lighting.ClockTime = (n * 1.9) % 24 end })
+	else
+		table.insert(baseScripts, { "FOV Preset #" .. n, function() if workspace.CurrentCamera then workspace.CurrentCamera.FieldOfView = 60 + (n % 45) end end })
+	end
+end
+
+for idx, item in ipairs(baseScripts) do
+	local row = Instance.new("TextButton")
+	row.Size = UDim2.new(1, 0, 0, 30)
+	row.BackgroundColor3 = Color3.fromRGB(43, 43, 43)
+	row.Text = ""
+	row.BorderSizePixel = 0; row.LayoutOrder = idx; row.Parent = sScroll
+	Instance.new("UICorner", row).CornerRadius = UDim.new(0, 6)
+
+	local lbl = Instance.new("TextLabel")
+	lbl.Size = UDim2.new(1, -78, 1, 0)
+	lbl.Position = UDim2.fromOffset(10, 0)
+	lbl.BackgroundTransparency = 1
+	lbl.Text = string.format("%03d. %s", idx, item[1])
+	lbl.TextColor3 = Color3.fromRGB(235, 240, 248)
+	lbl.Font = Enum.Font.GothamMedium; lbl.TextSize = 11
+	lbl.TextXAlignment = Enum.TextXAlignment.Left; lbl.Parent = row
+
+	local run = Instance.new("TextLabel")
+	run.Size = UDim2.fromOffset(56, 20)
+	run.Position = UDim2.new(1, -64, 0.5, -10)
+	run.BackgroundColor3 = Color3.fromRGB(0, 120, 212)
+	run.Text = "Run"; run.TextColor3 = Color3.new(1, 1, 1)
+	run.Font = Enum.Font.GothamBold; run.TextSize = 10; run.Parent = row
+	Instance.new("UICorner", run).CornerRadius = UDim.new(0, 4)
+
+	table.insert(connections, row.MouseButton1Click:Connect(function() pcall(item[2]) end))
+	table.insert(scriptItems, { row = row, text = string.lower(lbl.Text) })
+end
+sScroll.CanvasSize = UDim2.fromOffset(0, #baseScripts * 35 + 14)
+
+-- 3) Values
+local pVal = makePage("Values")
+local vScan = Instance.new("TextButton")
+vScan.Size = UDim2.fromOffset(140, 36)
+vScan.BackgroundColor3 = Color3.fromRGB(0, 120, 212)
+vScan.Text = "Tara (Scan)"
+vScan.TextColor3 = Color3.new(1, 1, 1)
+vScan.Font = Enum.Font.GothamBold; vScan.TextSize = 12
+vScan.BorderSizePixel = 0; vScan.Parent = pVal
+Instance.new("UICorner", vScan).CornerRadius = UDim.new(0, 6)
+
+local vScroll = makeScroll(pVal, 44, -46)
+local vEntries = {}
+
+local function renderValues()
+	for _, ch in ipairs(vScroll:GetChildren()) do
+		if ch:IsA("Frame") then ch:Destroy() end
+	end
+	local q = string.lower(topSearch.Text or "")
+	local shown = 0
+	for _, e in ipairs(vEntries) do
+		local label = string.format("%s = %s", e.name, tostring(e.instance and e.instance.Value or e.value))
+		if q == "" or string.find(string.lower(label), q, 1, true) then
+			shown += 1
+			if shown > 150 then break end
+			local row = Instance.new("Frame")
+			row.Size = UDim2.new(1, 0, 0, 30)
+			row.BackgroundColor3 = Color3.fromRGB(43, 43, 43)
+			row.BorderSizePixel = 0; row.LayoutOrder = shown; row.Parent = vScroll
+			Instance.new("UICorner", row).CornerRadius = UDim.new(0, 6)
+
+			local lbl = Instance.new("TextLabel")
+			lbl.Size = UDim2.new(1, (e.editable and -172 or -14), 1, 0)
+			lbl.Position = UDim2.fromOffset(10, 0)
+			lbl.BackgroundTransparency = 1
+			lbl.Text = label
+			lbl.TextColor3 = Color3.fromRGB(235, 240, 248)
+			lbl.Font = Enum.Font.Code; lbl.TextSize = 11
+			lbl.TextXAlignment = Enum.TextXAlignment.Left
+			lbl.TextTruncate = Enum.TextTruncate.AtEnd
+			lbl.Parent = row
+
+			if e.editable and e.instance then
+				local box = Instance.new("TextBox")
+				box.Size = UDim2.fromOffset(104, 22)
+				box.Position = UDim2.new(1, -162, 0.5, -11)
+				box.BackgroundColor3 = Color3.fromRGB(24, 24, 24)
+				box.TextColor3 = Color3.new(1, 1, 1)
+				box.Text = tostring(e.instance.Value)
+				box.Font = Enum.Font.Code; box.TextSize = 11
+				box.ClearTextOnFocus = false; box.Parent = row
+				Instance.new("UICorner", box).CornerRadius = UDim.new(0, 4)
+
+				local setBtn = Instance.new("TextButton")
+				setBtn.Size = UDim2.fromOffset(50, 22)
+				setBtn.Position = UDim2.new(1, -54, 0.5, -11)
+				setBtn.BackgroundColor3 = Color3.fromRGB(46, 158, 92)
+				setBtn.Text = "Set"; setBtn.TextColor3 = Color3.new(1, 1, 1)
+				setBtn.Font = Enum.Font.GothamBold; setBtn.TextSize = 11
+				setBtn.BorderSizePixel = 0; setBtn.Parent = row
+				Instance.new("UICorner", setBtn).CornerRadius = UDim.new(0, 4)
+
+				table.insert(connections, setBtn.MouseButton1Click:Connect(function()
+					local raw = tonumber((tostring(box.Text or ""):gsub(",", ".")))
+					if not raw then return end
+					local clamped = math.clamp(math.floor(raw), MIN_VAL, MAX_VAL)
+					if pcall(function() e.instance.Value = clamped end) then
+						lbl.Text = string.format("%s = %s", e.name, tostring(e.instance.Value))
+					end
+				end))
+			end
+		end
+	end
+	vScroll.CanvasSize = UDim2.fromOffset(0, shown * 35 + 14)
+end
+
+local function scanTable(tbl, prefix, depth)
+	if depth > 2 then return end
+	local count = 0
+	for k, v in pairs(tbl) do
+		count += 1
+		if count > 35 or #vEntries >= 500 then break end
+		local vt = type(v)
+		if vt == "number" or vt == "string" or vt == "boolean" then
+			table.insert(vEntries, { name = prefix .. "." .. tostring(k), value = v, editable = false })
+		elseif vt == "table" then
+			scanTable(v, prefix .. "." .. tostring(k), depth + 1)
+		end
+	end
+end
+
+table.insert(connections, vScan.MouseButton1Click:Connect(function()
+	table.clear(vEntries)
+	for _, root in ipairs({ ReplicatedStorage, LocalPlayer, workspace }) do
+		for _, obj in ipairs(root:GetDescendants()) do
+			if #vEntries >= 500 then break end
+			if obj:IsA("NumberValue") or obj:IsA("IntValue") then
+				table.insert(vEntries, { name = obj.Name, instance = obj, editable = true })
+			elseif obj:IsA("StringValue") or obj:IsA("BoolValue") then
+				table.insert(vEntries, { name = obj.Name, value = obj.Value, editable = false })
+			elseif obj:IsA("ModuleScript") and obj:IsDescendantOf(ReplicatedStorage) then
+				local ok, mod = pcall(require, obj)
+				if ok and type(mod) == "table" then scanTable(mod, obj.Name, 1) end
+			end
+		end
+	end
+	renderValues()
+end))
+
+table.insert(connections, topSearch:GetPropertyChangedSignal("Text"):Connect(function()
+	local q = string.lower(topSearch.Text or "")
+	local shown = 0
+	for _, item in ipairs(scriptItems) do
+		local vis = (q == "" or string.find(item.text, q, 1, true) ~= nil)
+		item.row.Visible = vis
+		if vis then shown += 1 end
+	end
+	sScroll.CanvasSize = UDim2.fromOffset(0, shown * 35 + 14)
+	renderValues()
+end))
+
+-- 4) Remotes
+local pRem = makePage("Remotes")
+local rScan = Instance.new("TextButton")
+rScan.Size = UDim2.fromOffset(160, 36)
+rScan.BackgroundColor3 = Color3.fromRGB(0, 120, 212)
+rScan.Text = "Remote'ları Listele"
+rScan.TextColor3 = Color3.new(1, 1, 1)
+rScan.Font = Enum.Font.GothamBold; rScan.TextSize = 12
+rScan.BorderSizePixel = 0; rScan.Parent = pRem
+Instance.new("UICorner", rScan).CornerRadius = UDim.new(0, 6)
+
+local rScroll = makeScroll(pRem, 44, -46)
+table.insert(connections, rScan.MouseButton1Click:Connect(function()
+	for _, ch in ipairs(rScroll:GetChildren()) do
+		if ch:IsA("TextLabel") then ch:Destroy() end
+	end
+	local n = 0
+	for _, obj in ipairs(ReplicatedStorage:GetDescendants()) do
+		if obj:IsA("RemoteEvent") or obj:IsA("RemoteFunction") then
+			n += 1
+			if n > 200 then break end
+			local row = Instance.new("TextLabel")
+			row.Size = UDim2.new(1, 0, 0, 26)
+			row.BackgroundColor3 = Color3.fromRGB(43, 43, 43)
+			row.Text = string.format("  [%s] %s", obj.ClassName == "RemoteEvent" and "RE" or "RF", obj:GetFullName())
+			row.TextColor3 = Color3.fromRGB(225, 235, 250)
+			row.Font = Enum.Font.Code; row.TextSize = 11
+			row.TextXAlignment = Enum.TextXAlignment.Left
+			row.TextTruncate = Enum.TextTruncate.AtEnd
+			row.BorderSizePixel = 0; row.LayoutOrder = n; row.Parent = rScroll
+			Instance.new("UICorner", row).CornerRadius = UDim.new(0, 5)
+		end
+	end
+	rScroll.CanvasSize = UDim2.fromOffset(0, n * 31 + 14)
+end))
+
+-- 5) Players
+local pPlr = makePage("Players")
+local pRefresh = Instance.new("TextButton")
+pRefresh.Size = UDim2.fromOffset(130, 36)
+pRefresh.BackgroundColor3 = Color3.fromRGB(0, 120, 212)
+pRefresh.Text = "Yenile"; pRefresh.TextColor3 = Color3.new(1, 1, 1)
+pRefresh.Font = Enum.Font.GothamBold; pRefresh.TextSize = 12
+pRefresh.BorderSizePixel = 0; pRefresh.Parent = pPlr
+Instance.new("UICorner", pRefresh).CornerRadius = UDim.new(0, 6)
+
+local pStopSpec = Instance.new("TextButton")
+pStopSpec.Size = UDim2.fromOffset(160, 36)
+pStopSpec.Position = UDim2.fromOffset(140, 0)
+pStopSpec.BackgroundColor3 = Color3.fromRGB(64, 64, 64)
+pStopSpec.Text = "Kamerayı Geri Al"; pStopSpec.TextColor3 = Color3.new(1, 1, 1)
+pStopSpec.Font = Enum.Font.GothamBold; pStopSpec.TextSize = 12
+pStopSpec.BorderSizePixel = 0; pStopSpec.Parent = pPlr
+Instance.new("UICorner", pStopSpec).CornerRadius = UDim.new(0, 6)
+
+local pScroll = makeScroll(pPlr, 44, -46)
+local function refreshPlayers()
+	for _, ch in ipairs(pScroll:GetChildren()) do
+		if ch:IsA("Frame") then ch:Destroy() end
+	end
+	local n = 0
+	for _, plr in ipairs(Players:GetPlayers()) do
+		n += 1
+		local row = Instance.new("Frame")
+		row.Size = UDim2.new(1, 0, 0, 34)
+		row.BackgroundColor3 = Color3.fromRGB(43, 43, 43)
+		row.BorderSizePixel = 0; row.LayoutOrder = n; row.Parent = pScroll
+		Instance.new("UICorner", row).CornerRadius = UDim.new(0, 6)
+
+		local lbl = Instance.new("TextLabel")
+		lbl.Size = UDim2.new(1, -175, 1, 0)
+		lbl.Position = UDim2.fromOffset(12, 0)
+		lbl.BackgroundTransparency = 1
+		lbl.Text = string.format("%s (@%s) • ID: %d", plr.DisplayName, plr.Name, plr.UserId)
+		lbl.TextColor3 = Color3.fromRGB(240, 240, 240)
+		lbl.Font = Enum.Font.GothamMedium; lbl.TextSize = 12
+		lbl.TextXAlignment = Enum.TextXAlignment.Left; lbl.Parent = row
+
+		local spec = Instance.new("TextButton")
+		spec.Size = UDim2.fromOffset(78, 24)
+		spec.Position = UDim2.new(1, -162, 0.5, -12)
+		spec.BackgroundColor3 = Color3.fromRGB(0, 120, 212)
+		spec.Text = "Spectate"; spec.TextColor3 = Color3.new(1, 1, 1)
+		spec.Font = Enum.Font.GothamBold; spec.TextSize = 11
+		spec.BorderSizePixel = 0; spec.Parent = row
+		Instance.new("UICorner", spec).CornerRadius = UDim.new(0, 4)
+		table.insert(connections, spec.MouseButton1Click:Connect(function()
+			local hum = plr.Character and plr.Character:FindFirstChildOfClass("Humanoid")
+			if hum and workspace.CurrentCamera then workspace.CurrentCamera.CameraSubject = hum end
+		end))
+
+		local copy = Instance.new("TextButton")
+		copy.Size = UDim2.fromOffset(72, 24)
+		copy.Position = UDim2.new(1, -78, 0.5, -12)
+		copy.BackgroundColor3 = Color3.fromRGB(64, 64, 64)
+		copy.Text = "Copy ID"; copy.TextColor3 = Color3.new(1, 1, 1)
+		copy.Font = Enum.Font.GothamBold; copy.TextSize = 11
+		copy.BorderSizePixel = 0; copy.Parent = row
+		Instance.new("UICorner", copy).CornerRadius = UDim.new(0, 4)
+		table.insert(connections, copy.MouseButton1Click:Connect(function()
+			copyClip(plr.UserId)
+		end))
+	end
+	pScroll.CanvasSize = UDim2.fromOffset(0, n * 39 + 14)
+end
+table.insert(connections, pRefresh.MouseButton1Click:Connect(refreshPlayers))
+table.insert(connections, pStopSpec.MouseButton1Click:Connect(function()
+	local hum = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Humanoid")
+	if hum and workspace.CurrentCamera then workspace.CurrentCamera.CameraSubject = hum end
+end))
+refreshPlayers()
+
+-- 5) World + Lightning
+local pWorld = makePage("World")
+table.insert(connections, UserInputService.InputBegan:Connect(function(input, gp)
+	if not gp and input.KeyCode == Enum.KeyCode.L then strikeLightning(1) end
+end))
+
+local w1 = makeCard(pWorld, 0, 56, "Yıldırım Çaktır (L)", "Baktığın yerdeki partları uçurur", true)
+local w2 = makeCard(pWorld, 64, 56, "Fullbright / Gündüz", "ClockTime = 14, gölgeler kapalı", true)
+local w3 = makeCard(pWorld, 128, 56, "Gece Modu", "ClockTime = 0, karanlık atmosfer", true)
+local w4 = makeCard(pWorld, 192, 56, "Sisi Kaldır", "FogEnd = 100000", true)
+local w5 = makeCard(pWorld, 256, 56, "Düşük Yerçekimi (50)", "workspace.Gravity = 50", true)
+local w6 = makeCard(pWorld, 320, 56, "Dünyayı Sıfırla", "Başlangıç ışık ve yerçekimi ayarlarına dön", true)
+table.insert(connections, w1.MouseButton1Click:Connect(function() strikeLightning(1) end))
+table.insert(connections, w2.MouseButton1Click:Connect(function() Lighting.ClockTime = 14; Lighting.Brightness = 2; Lighting.GlobalShadows = false end))
+table.insert(connections, w3.MouseButton1Click:Connect(function() Lighting.ClockTime = 0; Lighting.Brightness = 0.5; Lighting.GlobalShadows = true end))
+table.insert(connections, w4.MouseButton1Click:Connect(function() Lighting.FogEnd = 100000 end))
+table.insert(connections, w5.MouseButton1Click:Connect(function() workspace.Gravity = 50 end))
+table.insert(connections, w6.MouseButton1Click:Connect(function()
+	Lighting.ClockTime = origWorld.ClockTime; Lighting.Brightness = origWorld.Brightness
+	Lighting.FogEnd = origWorld.FogEnd; Lighting.GlobalShadows = origWorld.GlobalShadows
+	workspace.Gravity = origWorld.Gravity
+end))
+
+-- 6) Tools
+local pTools = makePage("Tools")
+local afkCard = makeCard(pTools, 0, 56, "Anti-AFK: OFF", "20 dakika hareketsizlikte atılmayı engeller", true)
+local weaponCard = makeCard(pTools, 64, 56, "Hasar Verici Handle Hitbox: OFF", "Eldeki silahın Handle / Hitbox parçasını büyütür", true)
+local plrHbCard = makeCard(pTools, 128, 56, "Oyuncu Hitbox: OFF", "Diğer oyuncuların HumanoidRootPart boyutunu aç/kapat", true)
+
+local lengthBox = Instance.new("TextBox")
+lengthBox.Size = UDim2.fromOffset(110, 34)
+lengthBox.Position = UDim2.fromOffset(0, 194)
+lengthBox.BackgroundColor3 = Color3.fromRGB(24, 24, 24)
+lengthBox.TextColor3 = Color3.new(1, 1, 1)
+lengthBox.Text = tostring(hitboxLength)
+lengthBox.PlaceholderText = "Uzunluk"
+lengthBox.Font = Enum.Font.Code; lengthBox.TextSize = 13
+lengthBox.ClearTextOnFocus = false; lengthBox.Parent = pTools
+Instance.new("UICorner", lengthBox).CornerRadius = UDim.new(0, 6)
+
+local applyLenBtn = Instance.new("TextButton")
+applyLenBtn.Size = UDim2.fromOffset(150, 34)
+applyLenBtn.Position = UDim2.fromOffset(120, 194)
+applyLenBtn.BackgroundColor3 = Color3.fromRGB(0, 120, 212)
+applyLenBtn.Text = "Uzunluğu Uygula"; applyLenBtn.TextColor3 = Color3.new(1, 1, 1)
+applyLenBtn.Font = Enum.Font.GothamBold; applyLenBtn.TextSize = 12
+applyLenBtn.BorderSizePixel = 0; applyLenBtn.Parent = pTools
+Instance.new("UICorner", applyLenBtn).CornerRadius = UDim.new(0, 6)
+
+local resetHbBtn = Instance.new("TextButton")
+resetHbBtn.Size = UDim2.fromOffset(140, 34)
+resetHbBtn.Position = UDim2.fromOffset(280, 194)
+resetHbBtn.BackgroundColor3 = Color3.fromRGB(160, 45, 52)
+resetHbBtn.Text = "Hitbox Sıfırla"; resetHbBtn.TextColor3 = Color3.new(1, 1, 1)
+resetHbBtn.Font = Enum.Font.GothamBold; resetHbBtn.TextSize = 12
+resetHbBtn.BorderSizePixel = 0; resetHbBtn.Parent = pTools
+Instance.new("UICorner", resetHbBtn).CornerRadius = UDim.new(0, 6)
+
+local function syncToolLabels()
+	afkCard:FindFirstChild("Title").Text = antiAfkOn and "Anti-AFK: ON" or "Anti-AFK: OFF"
+	weaponCard:FindFirstChild("Title").Text = string.format("Hasar Verici Handle Hitbox: %s (%d)", weaponHitboxOn and "ON" or "OFF", hitboxLength)
+	plrHbCard:FindFirstChild("Title").Text = string.format("Oyuncu Hitbox: %s (%d)", playerHitboxOn and "ON" or "OFF", hitboxLength)
+	lengthBox.Text = tostring(hitboxLength)
+end
+
+table.insert(connections, afkCard.MouseButton1Click:Connect(function()
+	antiAfkOn = not antiAfkOn
+	syncToolLabels()
+end))
+table.insert(connections, weaponCard.MouseButton1Click:Connect(function()
+	applyWeaponHandleHitbox(not weaponHitboxOn)
+	syncToolLabels()
+end))
+table.insert(connections, plrHbCard.MouseButton1Click:Connect(function()
+	setPlayerHitbox(not playerHitboxOn)
+	syncToolLabels()
+end))
+table.insert(connections, applyLenBtn.MouseButton1Click:Connect(function()
+	local parsed = tonumber((tostring(lengthBox.Text or ""):gsub(",", ".")))
+	if not parsed then return end
+	hitboxLength = math.clamp(math.floor(parsed), MIN_HB, MAX_HB)
+	refreshHitboxes()
+	syncToolLabels()
+end))
+table.insert(connections, resetHbBtn.MouseButton1Click:Connect(function()
+	resetAllHitboxes()
+	syncToolLabels()
+end))
+table.insert(connections, LocalPlayer.CharacterAdded:Connect(function(char)
+	task.wait(0.6)
+	if weaponHitboxOn then
+		table.insert(connections, char.ChildAdded:Connect(function(obj)
+			if obj:IsA("Tool") then
+				task.wait(0.1)
+				applyWeaponHandleHitbox(true)
+			end
+		end))
+	end
+	refreshHitboxes()
+end))
+table.insert(connections, LocalPlayer.Idled:Connect(function()
+	if antiAfkOn then
+		pcall(function()
+			VirtualUser:Button2Down(Vector2.zero, workspace.CurrentCamera.CFrame)
+			task.wait(0.2)
+			VirtualUser:Button2Up(Vector2.zero, workspace.CurrentCamera.CFrame)
+		end)
+	end
+end))
+
+selectTab("Giriş")
+syncToolLabels()
+
+local function cleanup()
+	antiAfkOn = false
+	resetAllHitboxes()
+	for _, c in ipairs(connections) do pcall(function() c:Disconnect() end) end
+	table.clear(connections)
+	pcall(function() gui:Destroy() end)
+end
+makeWinBtn("✕", -44, Color3.fromRGB(160, 45, 52), cleanup)
+env.__HAHAHAHUB_CLEANUP = cleanup
