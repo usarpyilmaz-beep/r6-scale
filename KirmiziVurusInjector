@@ -1,0 +1,316 @@
+-- KirmiziVurusInjector (Tool/Character Value & Cooldown Scanner + Red Box)
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local CoreGui = game:GetService("CoreGui")
+
+local LocalPlayer = Players.LocalPlayer or Players:GetPropertyChangedSignal("LocalPlayer"):Wait()
+local env = (type(getgenv) == "function" and select(1, pcall(getgenv)) and getgenv()) or _G
+if type(env.__KIRMIZI_VURUS_INJ_CLEANUP) == "function" then
+	pcall(env.__KIRMIZI_VURUS_INJ_CLEANUP)
+end
+
+local function mountGui(sg)
+	local pg = LocalPlayer:FindFirstChildOfClass("PlayerGui") or LocalPlayer:WaitForChild("PlayerGui", 5)
+	if pg then sg.Parent = pg return end
+	if type(gethui) == "function" then
+		local ok, hui = pcall(gethui)
+		if ok and hui then sg.Parent = hui return end
+	end
+	pcall(function() sg.Parent = CoreGui end)
+end
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "KirmiziVurusInjector"
+gui.ResetOnSpawn = false
+gui.IgnoreGuiInset = true
+gui.DisplayOrder = 999999
+mountGui(gui)
+
+local main = Instance.new("Frame")
+main.Size = UDim2.fromOffset(400, 315)
+main.Position = UDim2.fromScale(0.5, 0.5)
+main.AnchorPoint = Vector2.new(0.5, 0.5)
+main.BackgroundColor3 = Color3.fromRGB(22, 22, 26)
+main.BorderSizePixel = 0
+main.Parent = gui
+Instance.new("UICorner", main).CornerRadius = UDim.new(0, 10)
+local st = Instance.new("UIStroke", main)
+st.Color = Color3.fromRGB(225, 45, 55)
+st.Thickness = 1.5
+
+local top = Instance.new("Frame")
+top.Size = UDim2.new(1, 0, 0, 36)
+top.BackgroundColor3 = Color3.fromRGB(34, 34, 42)
+top.BorderSizePixel = 0
+top.Parent = main
+Instance.new("UICorner", top).CornerRadius = UDim.new(0, 10)
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -70, 1, 0)
+title.Position = UDim2.fromOffset(12, 0)
+title.BackgroundTransparency = 1
+title.Text = "SALDIRICI ENJEKTOR (CD 0.01)"
+title.TextColor3 = Color3.fromRGB(255, 100, 110)
+title.Font = Enum.Font.GothamBold
+title.TextSize = 13
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Parent = top
+
+local closeBtn = Instance.new("TextButton")
+closeBtn.Size = UDim2.fromOffset(30, 24)
+closeBtn.Position = UDim2.new(1, -38, 0.5, -12)
+closeBtn.BackgroundColor3 = Color3.fromRGB(165, 38, 48)
+closeBtn.Text = "X"
+closeBtn.TextColor3 = Color3.new(1, 1, 1)
+closeBtn.Font = Enum.Font.GothamBold
+closeBtn.TextSize = 12
+closeBtn.BorderSizePixel = 0
+closeBtn.Parent = top
+Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(0, 5)
+
+local dragging, dragStart, startPos = false, nil, nil
+local conns = {}
+table.insert(conns, top.InputBegan:Connect(function(i)
+	if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+		dragging = true; dragStart = i.Position; startPos = main.Position
+	end
+end))
+table.insert(conns, UserInputService.InputChanged:Connect(function(i)
+	if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+		local d = i.Position - dragStart
+		main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+	end
+end))
+table.insert(conns, UserInputService.InputEnded:Connect(function(i)
+	if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then dragging = false end
+end))
+
+local toolLbl = Instance.new("TextLabel")
+toolLbl.Size = UDim2.new(1, -24, 0, 28)
+toolLbl.Position = UDim2.fromOffset(12, 46)
+toolLbl.BackgroundColor3 = Color3.fromRGB(34, 34, 42)
+toolLbl.Text = "Saldırıcı: Bekleniyor..."
+toolLbl.TextColor3 = Color3.fromRGB(235, 235, 245)
+toolLbl.Font = Enum.Font.GothamMedium
+toolLbl.TextSize = 12
+toolLbl.Parent = main
+Instance.new("UICorner", toolLbl).CornerRadius = UDim.new(0, 6)
+
+local dmgBox = Instance.new("TextBox")
+dmgBox.Size = UDim2.fromOffset(115, 32)
+dmgBox.Position = UDim2.fromOffset(12, 84)
+dmgBox.BackgroundColor3 = Color3.fromRGB(16, 16, 20)
+dmgBox.TextColor3 = Color3.fromRGB(255, 120, 130)
+dmgBox.Text = "999999"
+dmgBox.Font = Enum.Font.Code
+dmgBox.TextSize = 12
+dmgBox.ClearTextOnFocus = false
+dmgBox.Parent = main
+Instance.new("UICorner", dmgBox).CornerRadius = UDim.new(0, 6)
+
+local cdBox = Instance.new("TextBox")
+cdBox.Size = UDim2.fromOffset(115, 32)
+cdBox.Position = UDim2.fromOffset(135, 84)
+cdBox.BackgroundColor3 = Color3.fromRGB(16, 16, 20)
+cdBox.TextColor3 = Color3.fromRGB(120, 220, 255)
+cdBox.Text = "0.01"
+cdBox.Font = Enum.Font.Code
+cdBox.TextSize = 12
+cdBox.ClearTextOnFocus = false
+cdBox.Parent = main
+Instance.new("UICorner", cdBox).CornerRadius = UDim.new(0, 6)
+
+local injBtn = Instance.new("TextButton")
+injBtn.Size = UDim2.fromOffset(116, 32)
+injBtn.Position = UDim2.fromOffset(272, 84)
+injBtn.BackgroundColor3 = Color3.fromRGB(210, 40, 55)
+injBtn.Text = "Enjekte Et"
+injBtn.TextColor3 = Color3.new(1, 1, 1)
+injBtn.Font = Enum.Font.GothamBold
+injBtn.TextSize = 12
+injBtn.BorderSizePixel = 0
+injBtn.Parent = main
+Instance.new("UICorner", injBtn).CornerRadius = UDim.new(0, 6)
+
+local boxToggle = Instance.new("TextButton")
+boxToggle.Size = UDim2.new(1, -24, 0, 34)
+boxToggle.Position = UDim2.fromOffset(12, 126)
+boxToggle.BackgroundColor3 = Color3.fromRGB(55, 55, 68)
+boxToggle.Text = "Kırmızı Hitbox Kutusu: KAPALI"
+boxToggle.TextColor3 = Color3.new(1, 1, 1)
+boxToggle.Font = Enum.Font.GothamBold
+boxToggle.TextSize = 12
+boxToggle.BorderSizePixel = 0
+boxToggle.Parent = main
+Instance.new("UICorner", boxToggle).CornerRadius = UDim.new(0, 7)
+
+local dumpBtn = Instance.new("TextButton")
+dumpBtn.Size = UDim2.new(1, -24, 0, 34)
+dumpBtn.Position = UDim2.fromOffset(12, 168)
+dumpBtn.BackgroundColor3 = Color3.fromRGB(42, 95, 165)
+dumpBtn.Text = "Saldırıcı İçini Tara (F9'a Yaz)"
+dumpBtn.TextColor3 = Color3.new(1, 1, 1)
+dumpBtn.Font = Enum.Font.GothamBold
+dumpBtn.TextSize = 12
+dumpBtn.BorderSizePixel = 0
+dumpBtn.Parent = main
+Instance.new("UICorner", dumpBtn).CornerRadius = UDim.new(0, 7)
+
+local logLbl = Instance.new("TextLabel")
+logLbl.Size = UDim2.new(1, -24, 0, 96)
+logLbl.Position = UDim2.fromOffset(12, 210)
+logLbl.BackgroundColor3 = Color3.fromRGB(16, 16, 20)
+logLbl.TextWrapped = true
+logLbl.TextYAlignment = Enum.TextYAlignment.Top
+logLbl.Text = "  İpucu: Silah/yumruk elindeyken Enjekte Et veya Tara'ya bas."
+logLbl.TextColor3 = Color3.fromRGB(205, 210, 225)
+logLbl.Font = Enum.Font.Code
+logLbl.TextSize = 11
+logLbl.Parent = main
+Instance.new("UICorner", logLbl).CornerRadius = UDim.new(0, 6)
+
+local boxOn = false
+local boxes = {}
+
+local function clearBoxes()
+	for _, b in ipairs(boxes) do pcall(function() b:Destroy() end) end
+	table.clear(boxes)
+end
+
+local function getEquippedTool()
+	local char = LocalPlayer.Character
+	if not char then return nil end
+	for _, c in ipairs(char:GetChildren()) do
+		if c:IsA("Tool") then return c end
+	end
+	return nil
+end
+
+local function refreshRedBoxes()
+	clearBoxes()
+	if not boxOn then return end
+	local tool = getEquippedTool()
+	local targets = {}
+	if tool then
+		for _, d in ipairs(tool:GetDescendants()) do
+			if d:IsA("BasePart") then table.insert(targets, d) end
+		end
+	elseif LocalPlayer.Character then
+		for _, n in ipairs({ "RightHand", "LeftHand", "Right Arm", "Left Arm" }) do
+			local p = LocalPlayer.Character:FindFirstChild(n)
+			if p and p:IsA("BasePart") then table.insert(targets, p) end
+		end
+	end
+	for _, p in ipairs(targets) do
+		local sb = Instance.new("SelectionBox")
+		sb.Adornee = p
+		sb.Color3 = Color3.fromRGB(255, 30, 45)
+		sb.LineThickness = 0.08
+		sb.SurfaceColor3 = Color3.fromRGB(255, 30, 45)
+		sb.SurfaceTransparency = 0.72
+		sb.Parent = gui
+		table.insert(boxes, sb)
+	end
+end
+
+local function injectAttacker()
+	local tool = getEquippedTool()
+	local char = LocalPlayer.Character
+	local roots = {}
+	if tool then table.insert(roots, tool) end
+	if char then table.insert(roots, char) end
+
+	local dmgVal = tonumber((dmgBox.Text or ""):gsub(",", ".")) or 999999
+	local cdVal = tonumber((cdBox.Text or ""):gsub(",", ".")) or 0.01
+
+	local dmgKeys = { "dmg", "damage", "power", "strength", "atk", "attack", "mult" }
+	local cdKeys = { "cd", "cooldown", "delay", "debounce", "swing", "rate", "reload", "time" }
+
+	local dmgHit, cdHit = 0, 0
+	for _, root in ipairs(roots) do
+		for _, d in ipairs(root:GetDescendants()) do
+			local low = string.lower(d.Name)
+			if d:IsA("NumberValue") or d:IsA("IntValue") then
+				for _, k in ipairs(dmgKeys) do
+					if string.find(low, k, 1, true) then
+						if pcall(function() d.Value = dmgVal end) then dmgHit += 1 end
+						break
+					end
+				end
+				for _, k in ipairs(cdKeys) do
+					if string.find(low, k, 1, true) then
+						if pcall(function() d.Value = cdVal end) then cdHit += 1 end
+						break
+					end
+				end
+			end
+		end
+		for attrName in pairs(root:GetAttributes()) do
+			local low = string.lower(attrName)
+			for _, k in ipairs(dmgKeys) do
+				if string.find(low, k, 1, true) then
+					if pcall(function() root:SetAttribute(attrName, dmgVal) end) then dmgHit += 1 end
+					break
+				end
+			end
+			for _, k in ipairs(cdKeys) do
+				if string.find(low, k, 1, true) then
+					if pcall(function() root:SetAttribute(attrName, cdVal) end) then cdHit += 1 end
+					break
+				end
+			end
+		end
+	end
+
+	logLbl.Text = string.format(
+		"  Hedef: %s\n  Hasar/Güç yazılan: %d | Cooldown yazılan: %d\n  Not: 0 ise değerler sunucuda veya kapalı tabloda.",
+		tool and tool.Name or "Karakter/Yumruk", dmgHit, cdHit
+	)
+end
+
+table.insert(conns, injBtn.MouseButton1Click:Connect(injectAttacker))
+table.insert(conns, boxToggle.MouseButton1Click:Connect(function()
+	boxOn = not boxOn
+	boxToggle.Text = boxOn and "Kırmızı Hitbox Kutusu: AÇIK" or "Kırmızı Hitbox Kutusu: KAPALI"
+	boxToggle.BackgroundColor3 = boxOn and Color3.fromRGB(210, 40, 55) or Color3.fromRGB(55, 55, 68)
+	refreshRedBoxes()
+end))
+
+table.insert(conns, dumpBtn.MouseButton1Click:Connect(function()
+	local tool = getEquippedTool()
+	if not tool then
+		logLbl.Text = "  Elinizde Tool yok; yumruk/script sunucu tarafında olabilir."
+		return
+	end
+	print("=== TOOL SCAN:", tool:GetFullName(), "===")
+	local count = 0
+	for _, d in ipairs(tool:GetDescendants()) do
+		if d:IsA("ValueBase") or d:IsA("RemoteEvent") or d:IsA("RemoteFunction") or d:IsA("ModuleScript") then
+			print(d.ClassName, d:GetFullName(), d:IsA("ValueBase") and tostring(d.Value) or "")
+			count += 1
+		end
+	end
+	logLbl.Text = string.format("  %s tarandı (%d nesne F9 konsola yazıldı).", tool.Name, count)
+end))
+
+local acc = 0
+table.insert(conns, RunService.Heartbeat:Connect(function(dt)
+	acc += dt
+	if acc >= 0.5 then
+		acc = 0
+		local tool = getEquippedTool()
+		toolLbl.Text = tool and ("Saldırıcı: " .. tool.Name) or "Saldırıcı: Yumruk / Tool Yok"
+		if boxOn then refreshRedBoxes() end
+	end
+end))
+
+local function cleanup()
+	clearBoxes()
+	for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
+	table.clear(conns)
+	pcall(function() gui:Destroy() end)
+end
+
+closeBtn.MouseButton1Click:Connect(cleanup)
+env.__KIRMIZI_VURUS_INJ_CLEANUP = cleanup
