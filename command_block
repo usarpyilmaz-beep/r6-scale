@@ -1,0 +1,750 @@
+-- command_block (CmdBlockGUI v1.4)
+local CMD_GUI_META = {
+	Name = "command_block",
+	Version = "1.4",
+	Author = "USarp",
+}
+
+local Players = game:GetService("Players")
+local Lighting = game:GetService("Lighting")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local SoundService = game:GetService("SoundService")
+local Workspace = game:GetService("Workspace")
+
+local lp = Players.LocalPlayer
+local playerGui = lp:WaitForChild("PlayerGui")
+
+local TEX_ID = "rbxassetid://7013289322"
+local sizes = { 4, 12, 24 }
+local sizeIdx = 1
+
+local function makePixelFontFace()
+	local ok, face = pcall(function()
+		return Font.fromName("PressStart2P", Enum.FontWeight.Regular, Enum.FontStyle.Normal)
+	end)
+	if ok and face then
+		return face
+	end
+	return Font.fromEnum(Enum.Font.Code)
+end
+
+local PIXEL_FONT_FACE = makePixelFontFace()
+
+local function applyPixelFont(obj, size)
+	obj.FontFace = PIXEL_FONT_FACE
+	if size then
+		obj.TextSize = size
+	end
+	if obj:IsA("TextLabel") or obj:IsA("TextButton") or obj:IsA("TextBox") then
+		obj.TextStrokeTransparency = 1
+		obj.TextStrokeColor3 = Color3.new(0, 0, 0)
+	end
+end
+
+local ALL_COMMANDS = {
+	"/effect", "/tp", "/give", "/summon", "/fill", "/setblock",
+	"/time", "/weather", "/gamerule", "/say", "/me", "/title",
+	"/clear", "/kill", "/debug", "/execute", "/gamemode", "/xp",
+	"/attribute", "/particle", "/playsound",
+}
+
+local VALID_CMD_SET = {}
+for _, c in ipairs(ALL_COMMANDS) do
+	VALID_CMD_SET[c] = true
+end
+
+local ALL_EFFECTS = {
+	"speed", "swiftness", "haste", "strength", "instant_health", "jump_boost",
+	"regeneration", "resistance", "fire_resistance", "water_breathing",
+	"invisibility", "night_vision", "health_boost", "absorption", "saturation",
+	"glowing", "levitation", "luck", "slow_falling", "conduit_power",
+	"dolphins_grace", "hero_of_the_village", "slowness", "mining_fatigue",
+	"instant_damage", "nausea", "blindness", "hunger", "weakness", "poison",
+	"wither", "bad_omen", "darkness", "trial_omen", "raid_omen", "oozing",
+	"weaving", "wind_charged", "infested",
+}
+
+local HELP_TEXT = table.concat({
+	"/effect give @p <efekt> [sure] [seviye] [hide]",
+	"/effect clear @p [efekt]",
+	"/setblock ~ ~1 ~ redstone_block 0 destroy",
+	"/tp <x> <y> <z> | /give @p <item> | /summon",
+	"/fill <clear|blok> | /time <day|night|noon>",
+	"/weather <clear|rain|thunder>",
+	"/gamerule doDaylightCycle <true|false>",
+	"/gamemode <creative|survival|spectator>",
+	"/say <text> | /clear | /kill | /debug <start|stop>",
+	"/xp <amount> | /attribute <speed|jump|health> <val>",
+	"Tab / Up-Down: select, Enter/Click: apply",
+}, "\n")
+
+local activeBlock = nil
+local blockCommands = {}
+local activeEffects = {}
+local baseMaxHealth = 100
+local baseGravity = Workspace.Gravity
+
+local debugRunning = false
+local debugAccum = 0
+local debugFrames = 0
+local daylightLocked = false
+local lockedClockTime = 12
+
+local fillFolder = Workspace:FindFirstChild("CmdFillBlocks") or Instance.new("Folder")
+fillFolder.Name = "CmdFillBlocks"
+fillFolder.Parent = Workspace
+
+local old = playerGui:FindFirstChild("CmdBlockGui")
+if old then old:Destroy() end
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "CmdBlockGui"
+gui.ResetOnSpawn = false
+gui.DisplayOrder = 999999
+gui.IgnoreGuiInset = true
+gui.Enabled = true
+gui.Parent = playerGui
+
+local function addPixelBevel(parent, fillColor, lightColor, darkColor, borderColor)
+	parent.BackgroundColor3 = fillColor or Color3.fromRGB(118, 118, 122)
+	parent.BorderSizePixel = 0
+
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = borderColor or Color3.fromRGB(28, 28, 30)
+	stroke.Thickness = 2
+	stroke.LineJoinMode = Enum.LineJoinMode.Miter
+	stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	stroke.Parent = parent
+
+	local top = Instance.new("Frame")
+	top.Size = UDim2.new(1, 0, 0, 3)
+	top.BackgroundColor3 = lightColor or Color3.fromRGB(198, 198, 204)
+	top.BorderSizePixel = 0
+	top.ZIndex = (parent.ZIndex or 1) + 1
+	top.Parent = parent
+
+	local left = Instance.new("Frame")
+	left.Size = UDim2.new(0, 3, 1, 0)
+	left.BackgroundColor3 = lightColor or Color3.fromRGB(198, 198, 204)
+	left.BorderSizePixel = 0
+	left.ZIndex = (parent.ZIndex or 1) + 1
+	left.Parent = parent
+
+	local bottom = Instance.new("Frame")
+	bottom.Size = UDim2.new(1, 0, 0, 3)
+	bottom.Position = UDim2.new(0, 0, 1, -3)
+	bottom.BackgroundColor3 = darkColor or Color3.fromRGB(74, 74, 79)
+	bottom.BorderSizePixel = 0
+	bottom.ZIndex = (parent.ZIndex or 1) + 1
+	bottom.Parent = parent
+
+	local right = Instance.new("Frame")
+	right.Size = UDim2.new(0, 3, 1, 0)
+	right.Position = UDim2.new(1, -3, 0, 0)
+	right.BackgroundColor3 = darkColor or Color3.fromRGB(74, 74, 79)
+	right.BorderSizePixel = 0
+	right.ZIndex = (parent.ZIndex or 1) + 1
+	right.Parent = parent
+end
+
+local backdrop = Instance.new("TextButton")
+backdrop.Name = "Backdrop"
+backdrop.Size = UDim2.fromScale(1, 1)
+backdrop.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+backdrop.BackgroundTransparency = 0.45
+backdrop.BorderSizePixel = 0
+backdrop.Text = ""
+backdrop.AutoButtonColor = false
+backdrop.Visible = false
+backdrop.ZIndex = 1
+backdrop.Parent = gui
+
+local titleBanner = Instance.new("TextLabel")
+titleBanner.AnchorPoint = Vector2.new(0.5, 0)
+titleBanner.Size = UDim2.new(0.85, 0, 0, 56)
+titleBanner.Position = UDim2.new(0.5, 0, 0.06, 0)
+titleBanner.BackgroundTransparency = 1
+titleBanner.TextColor3 = Color3.fromRGB(255, 245, 155)
+titleBanner.Text = ""
+titleBanner.Visible = false
+titleBanner.ZIndex = 60
+titleBanner.Parent = gui
+applyPixelFont(titleBanner, 18)
+
+local debugLbl = Instance.new("TextLabel")
+debugLbl.Size = UDim2.fromOffset(270, 46)
+debugLbl.Position = UDim2.fromOffset(16, 16)
+debugLbl.BackgroundColor3 = Color3.fromRGB(10, 12, 16)
+debugLbl.BackgroundTransparency = 0.3
+debugLbl.BorderSizePixel = 0
+debugLbl.TextColor3 = Color3.fromRGB(115, 255, 180)
+debugLbl.TextXAlignment = Enum.TextXAlignment.Left
+debugLbl.Text = ""
+debugLbl.Visible = false
+debugLbl.ZIndex = 45
+debugLbl.Parent = gui
+applyPixelFont(debugLbl, 10)
+
+local bar = Instance.new("Frame")
+bar.AnchorPoint = Vector2.new(1, 1)
+bar.Size = UDim2.fromOffset(248, 46)
+bar.Position = UDim2.new(1, -16, 1, -16)
+bar.BackgroundTransparency = 0.2
+bar.ZIndex = 2
+bar.Parent = gui
+addPixelBevel(bar, Color3.fromRGB(34, 34, 37), Color3.fromRGB(110, 110, 115), Color3.fromRGB(18, 18, 20))
+
+local spawnBtn = Instance.new("TextButton")
+spawnBtn.Size = UDim2.new(1, -94, 1, -10)
+spawnBtn.Position = UDim2.fromOffset(5, 5)
+spawnBtn.Text = "CMD"
+spawnBtn.TextColor3 = Color3.new(1, 1, 1)
+spawnBtn.ZIndex = 3
+spawnBtn.Parent = bar
+addPixelBevel(spawnBtn, Color3.fromRGB(118, 118, 122))
+applyPixelFont(spawnBtn, 11)
+
+local sizeBtn = Instance.new("TextButton")
+sizeBtn.Size = UDim2.fromOffset(80, 36)
+sizeBtn.Position = UDim2.new(1, -85, 0, 5)
+sizeBtn.Text = "4x4"
+sizeBtn.TextColor3 = Color3.new(1, 1, 1)
+sizeBtn.ZIndex = 3
+sizeBtn.Parent = bar
+addPixelBevel(sizeBtn, Color3.fromRGB(78, 78, 82))
+applyPixelFont(sizeBtn, 10)
+
+local overlay = Instance.new("Frame")
+overlay.Name = "CommandOverlay"
+overlay.AnchorPoint = Vector2.new(0.5, 0.5)
+overlay.Size = UDim2.fromOffset(680, 360)
+overlay.Position = UDim2.fromScale(0.5, 0.5)
+overlay.BackgroundTransparency = 1
+overlay.Visible = false
+overlay.ZIndex = 5
+overlay.Parent = gui
+
+local overlayScale = Instance.new("UIScale")
+overlayScale.Parent = overlay
+
+local function updateOverlayScale()
+	local cam = Workspace.CurrentCamera
+	if not cam then return end
+	local vp = cam.ViewportSize
+	local sx = (vp.X - 32) / 680
+	local sy = (vp.Y - 32) / 360
+	overlayScale.Scale = math.clamp(math.min(sx, sy, 1), 0.5, 1.25)
+end
+updateOverlayScale()
+
+local headerFrame = Instance.new("Frame")
+headerFrame.Size = UDim2.new(1, -40, 0, 36)
+headerFrame.Position = UDim2.fromOffset(20, 12)
+headerFrame.BackgroundTransparency = 1
+headerFrame.ZIndex = 6
+headerFrame.Parent = overlay
+
+local titleLbl = Instance.new("TextLabel")
+titleLbl.Size = UDim2.new(1, -44, 1, 0)
+titleLbl.Position = UDim2.fromOffset(0, 0)
+titleLbl.BackgroundTransparency = 1
+titleLbl.Text = "Command Block"
+titleLbl.TextColor3 = Color3.fromRGB(238, 238, 242)
+titleLbl.ZIndex = 6
+titleLbl.Parent = headerFrame
+applyPixelFont(titleLbl, 14)
+
+local helpBtn = Instance.new("TextButton")
+helpBtn.AnchorPoint = Vector2.new(1, 0.5)
+helpBtn.Size = UDim2.fromOffset(34, 34)
+helpBtn.Position = UDim2.new(1, 0, 0.5, 0)
+helpBtn.Text = "?"
+helpBtn.TextColor3 = Color3.new(1, 1, 1)
+helpBtn.ZIndex = 8
+helpBtn.Parent = headerFrame
+addPixelBevel(helpBtn, Color3.fromRGB(115, 115, 119))
+applyPixelFont(helpBtn, 12)
+
+local cmdBox = Instance.new("TextBox")
+cmdBox.Size = UDim2.new(1, -40, 0, 46)
+cmdBox.Position = UDim2.fromOffset(20, 62)
+cmdBox.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
+cmdBox.BackgroundTransparency = 0.12
+cmdBox.TextColor3 = Color3.fromRGB(240, 240, 242)
+cmdBox.PlaceholderText = ""
+cmdBox.Text = ""
+cmdBox.ClearTextOnFocus = false
+cmdBox.MultiLine = false
+cmdBox.TextXAlignment = Enum.TextXAlignment.Left
+cmdBox.BorderSizePixel = 0
+cmdBox.ZIndex = 7
+cmdBox.Parent = overlay
+applyPixelFont(cmdBox, 11)
+
+local cmdPad = Instance.new("UIPadding")
+cmdPad.PaddingLeft = UDim.new(0, 12)
+cmdPad.PaddingRight = UDim.new(0, 12)
+cmdPad.Parent = cmdBox
+
+local boxStroke = Instance.new("UIStroke")
+boxStroke.Color = Color3.fromRGB(168, 168, 174)
+boxStroke.Thickness = 2
+boxStroke.LineJoinMode = Enum.LineJoinMode.Miter
+boxStroke.Parent = cmdBox
+
+local suggestBox = Instance.new("ScrollingFrame")
+suggestBox.Size = UDim2.new(1, -40, 0, 150)
+suggestBox.Position = UDim2.fromOffset(20, 120)
+suggestBox.BackgroundColor3 = Color3.fromRGB(16, 16, 18)
+suggestBox.BackgroundTransparency = 0.08
+suggestBox.BorderSizePixel = 0
+suggestBox.ScrollBarThickness = 4
+suggestBox.CanvasSize = UDim2.new(0, 0, 0, 0)
+suggestBox.Visible = false
+suggestBox.ZIndex = 22
+suggestBox.Parent = overlay
+local sugStroke = Instance.new("UIStroke")
+sugStroke.Color = Color3.fromRGB(150, 150, 156)
+sugStroke.Thickness = 2
+sugStroke.LineJoinMode = Enum.LineJoinMode.Miter
+sugStroke.Parent = suggestBox
+
+local sugLayout = Instance.new("UIListLayout")
+sugLayout.Padding = UDim.new(0, 2)
+sugLayout.Parent = suggestBox
+
+local helpPanel = Instance.new("ScrollingFrame")
+helpPanel.Size = UDim2.new(1, -40, 0, 176)
+helpPanel.Position = UDim2.fromOffset(20, 120)
+helpPanel.BackgroundColor3 = Color3.fromRGB(16, 16, 18)
+helpPanel.BackgroundTransparency = 0.06
+helpPanel.BorderSizePixel = 0
+helpPanel.ScrollBarThickness = 5
+helpPanel.CanvasSize = UDim2.new(0, 0, 0, 340)
+helpPanel.Visible = false
+helpPanel.ZIndex = 30
+helpPanel.Parent = overlay
+local helpPanelStroke = Instance.new("UIStroke")
+helpPanelStroke.Color = Color3.fromRGB(168, 168, 174)
+helpPanelStroke.Thickness = 2
+helpPanelStroke.LineJoinMode = Enum.LineJoinMode.Miter
+helpPanelStroke.Parent = helpPanel
+
+local helpTextLbl = Instance.new("TextLabel")
+helpTextLbl.Size = UDim2.new(1, -16, 1, -12)
+helpTextLbl.Position = UDim2.fromOffset(8, 6)
+helpTextLbl.BackgroundTransparency = 1
+helpTextLbl.TextColor3 = Color3.fromRGB(228, 232, 238)
+helpTextLbl.TextWrapped = true
+helpTextLbl.TextXAlignment = Enum.TextXAlignment.Left
+helpTextLbl.TextYAlignment = Enum.TextYAlignment.Top
+helpTextLbl.Text = HELP_TEXT
+helpTextLbl.ZIndex = 31
+helpTextLbl.Parent = helpPanel
+applyPixelFont(helpTextLbl, 9)
+
+local btnRow = Instance.new("Frame")
+btnRow.Size = UDim2.new(1, -40, 0, 46)
+btnRow.Position = UDim2.new(0, 20, 1, -62)
+btnRow.BackgroundTransparency = 1
+btnRow.ZIndex = 8
+btnRow.Parent = overlay
+
+local doneBtn = Instance.new("TextButton")
+doneBtn.Size = UDim2.new(0.5, -8, 1, 0)
+doneBtn.Position = UDim2.fromOffset(0, 0)
+doneBtn.Text = "Done"
+doneBtn.TextColor3 = Color3.fromRGB(242, 242, 245)
+doneBtn.ZIndex = 8
+doneBtn.Parent = btnRow
+addPixelBevel(doneBtn, Color3.fromRGB(118, 118, 122))
+applyPixelFont(doneBtn, 12)
+
+local cancelBtn = Instance.new("TextButton")
+cancelBtn.Size = UDim2.new(0.5, -8, 1, 0)
+cancelBtn.Position = UDim2.new(0.5, 8, 0, 0)
+cancelBtn.Text = "Cancel"
+cancelBtn.TextColor3 = Color3.fromRGB(242, 242, 245)
+cancelBtn.ZIndex = 8
+cancelBtn.Parent = btnRow
+addPixelBevel(cancelBtn, Color3.fromRGB(118, 118, 122))
+applyPixelFont(cancelBtn, 12)
+
+local function startsWithAnyCommand(head)
+	for _, c in ipairs(ALL_COMMANDS) do
+		if c:sub(1, #head) == head then return true end
+	end
+	return false
+end
+
+local function isCommandValid(raw, strict)
+	local text = raw:match("^%s*(.-)%s*$")
+	if text == "" then return true end
+	if text:sub(1, 1) ~= "/" then return false end
+	local hasTrailingSpace = raw:sub(-1) == " "
+	local parts = text:split(" ")
+	local head = (parts[1] or ""):lower()
+	if #parts == 1 and not hasTrailingSpace and not strict then
+		return startsWithAnyCommand(head)
+	end
+	return VALID_CMD_SET[head] == true
+end
+
+local function updateCommandErrorVisual(strict)
+	local ok = isCommandValid(cmdBox.Text, strict == true)
+	cmdBox.TextColor3 = ok and Color3.fromRGB(240, 240, 242) or Color3.fromRGB(255, 85, 85)
+	boxStroke.Color = ok and Color3.fromRGB(168, 168, 174) or Color3.fromRGB(235, 55, 55)
+	return ok
+end
+
+local currentSuggestions = {}
+local selectedSugIdx = 1
+
+local function applySuggestion(item)
+	if not item then return end
+	cmdBox.Text = item.replace
+	cmdBox.CursorPosition = #item.replace + 1
+	suggestBox.Visible = false
+	cmdBox:CaptureFocus()
+end
+
+local function rebuildSuggestionUI()
+	for _, child in ipairs(suggestBox:GetChildren()) do
+		if child:IsA("TextButton") then child:Destroy() end
+	end
+	if #currentSuggestions == 0 or helpPanel.Visible then
+		suggestBox.Visible = false
+		return
+	end
+	for i, item in ipairs(currentSuggestions) do
+		local b = Instance.new("TextButton")
+		b.Size = UDim2.new(1, -8, 0, 28)
+		b.BackgroundColor3 = (i == selectedSugIdx) and Color3.fromRGB(68, 72, 78) or Color3.fromRGB(28, 28, 32)
+		b.BorderSizePixel = 0
+		b.Text = "  " .. item.label
+		b.TextColor3 = (i == selectedSugIdx) and Color3.fromRGB(255, 245, 155) or Color3.fromRGB(224, 224, 230)
+		b.TextXAlignment = Enum.TextXAlignment.Left
+		b.ZIndex = 23
+		b.Parent = suggestBox
+		applyPixelFont(b, 9)
+		b.MouseButton1Click:Connect(function() applySuggestion(item) end)
+	end
+	suggestBox.CanvasSize = UDim2.new(0, 0, 0, #currentSuggestions * 30)
+	suggestBox.Visible = true
+end
+
+local function updateSuggestions()
+	local text = cmdBox.Text
+	currentSuggestions = {}
+	selectedSugIdx = 1
+	if text == "" or not text:match("^/") then
+		rebuildSuggestionUI()
+		return
+	end
+	local hasTrailingSpace = text:sub(-1) == " "
+	local parts = text:split(" ")
+	local p1 = (parts[1] or ""):lower()
+	if #parts == 1 and not hasTrailingSpace then
+		for _, c in ipairs(ALL_COMMANDS) do
+			if c:sub(1, #p1) == p1 then
+				table.insert(currentSuggestions, { label = c, replace = c .. " " })
+			end
+		end
+	elseif p1 == "/effect" then
+		local p2 = (parts[2] or ""):lower()
+		if #parts == 2 and not hasTrailingSpace then
+			for _, sub in ipairs({ "give", "clear" }) do
+				if sub:sub(1, #p2) == p2 then
+					table.insert(currentSuggestions, { label = "/effect " .. sub, replace = "/effect " .. sub .. " " })
+				end
+			end
+		elseif #parts == 3 and not hasTrailingSpace then
+			local p3 = (parts[3] or ""):lower()
+			for _, t in ipairs({ "@p", "@a", "@s", "@r", "@e" }) do
+				if t:sub(1, #p3) == p3 then
+					table.insert(currentSuggestions, { label = t, replace = "/effect " .. parts[2] .. " " .. t .. " " })
+				end
+			end
+		elseif #parts == 4 and not hasTrailingSpace then
+			local p4 = (parts[4] or ""):lower():gsub("^minecraft:", "")
+			for _, eff in ipairs(ALL_EFFECTS) do
+				if eff:sub(1, #p4) == p4 then
+					local full = "minecraft:" .. eff
+					local suffix = (p2 == "give") and " 30 0 true" or ""
+					table.insert(currentSuggestions, { label = full, replace = "/effect " .. parts[2] .. " " .. parts[3] .. " " .. full .. suffix })
+				end
+			end
+		end
+	end
+	rebuildSuggestionUI()
+end
+
+cmdBox:GetPropertyChangedSignal("Text"):Connect(function()
+	updateCommandErrorVisual(false)
+	if not helpPanel.Visible then updateSuggestions() end
+end)
+
+UserInputService.InputBegan:Connect(function(input)
+	if not overlay.Visible or not suggestBox.Visible then return end
+	if input.KeyCode == Enum.KeyCode.Tab or input.KeyCode == Enum.KeyCode.Right then
+		applySuggestion(currentSuggestions[selectedSugIdx])
+	elseif input.KeyCode == Enum.KeyCode.Down then
+		selectedSugIdx = (selectedSugIdx % #currentSuggestions) + 1
+		rebuildSuggestionUI()
+	elseif input.KeyCode == Enum.KeyCode.Up then
+		selectedSugIdx = ((selectedSugIdx - 2) % #currentSuggestions) + 1
+		rebuildSuggestionUI()
+	end
+end)
+
+local function setWindowOpen(open)
+	backdrop.Visible = open
+	overlay.Visible = open
+	if not open then
+		helpPanel.Visible = false
+		suggestBox.Visible = false
+		cmdBox:ReleaseFocus()
+	end
+end
+
+local function syncWindowToBlock(part)
+	activeBlock = part
+	cmdBox.Text = blockCommands[part] or ""
+	helpPanel.Visible = false
+	updateOverlayScale()
+	updateCommandErrorVisual(false)
+	setWindowOpen(true)
+	updateSuggestions()
+end
+
+local function spawnEffectBurst(pos, color, count)
+	local anchor = Instance.new("Part")
+	anchor.Size = Vector3.new(0.2, 0.2, 0.2)
+	anchor.Position = pos + Vector3.new(0, 2, 0)
+	anchor.Transparency = 1
+	anchor.Anchored = true
+	anchor.CanCollide = false
+	anchor.Parent = Workspace
+	local pe = Instance.new("ParticleEmitter")
+	pe.Color = ColorSequence.new(color or Color3.fromRGB(160, 235, 255))
+	pe.Size = NumberSequence.new(0.35, 0)
+	pe.Lifetime = NumberRange.new(0.6, 1.1)
+	pe.Speed = NumberRange.new(2, 6)
+	pe.SpreadAngle = Vector2.new(180, 180)
+	pe.Parent = anchor
+	pe:Emit(count or 18)
+	task.delay(1.4, function() if anchor then anchor:Destroy() end end)
+end
+
+local function summonLightning(originPos)
+	local bolt = Instance.new("Part")
+	bolt.Size = Vector3.new(1.4, 48, 1.4)
+	bolt.Material = Enum.Material.Neon
+	bolt.Color = Color3.fromRGB(185, 235, 255)
+	bolt.Position = originPos + Vector3.new(0, 24, -4)
+	bolt.Anchored = true
+	bolt.CanCollide = false
+	bolt.Parent = Workspace
+	local light = Instance.new("PointLight")
+	light.Color = Color3.fromRGB(185, 235, 255)
+	light.Range = 28
+	light.Brightness = 8
+	light.Parent = bolt
+	spawnEffectBurst(originPos + Vector3.new(0, 0, -4), Color3.fromRGB(255, 240, 150), 28)
+	task.delay(0.35, function() if bolt then bolt:Destroy() end end)
+end
+
+local function clearAllEffectVisuals()
+	local char = lp.Character
+	if char then
+		local hl = char:FindFirstChild("CmdGlowHighlight")
+		if hl then hl:Destroy() end
+		for _, d in ipairs(char:GetDescendants()) do
+			if d:IsA("BasePart") then d.LocalTransparencyModifier = 0 end
+		end
+		local hum = char:FindFirstChildOfClass("Humanoid")
+		if hum then
+			hum.WalkSpeed = 16
+			hum.JumpPower = 50
+			hum.MaxHealth = baseMaxHealth
+			hum:SetAttribute("EffectState", nil)
+		end
+	end
+	Workspace.Gravity = baseGravity
+	for _, name in ipairs({ "CmdEffectCC", "CmdEffectBlur" }) do
+		local obj = Lighting:FindFirstChild(name)
+		if obj then obj:Destroy() end
+	end
+	Lighting.Brightness = 2
+	Lighting.Ambient = Color3.fromRGB(70, 70, 70)
+	Lighting.OutdoorAmbient = Color3.fromRGB(128, 128, 128)
+end
+
+local function applyEffectsTick(dt)
+	local char = lp.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	if not char or not hum then return end
+	local now = os.clock()
+	for name, data in pairs(activeEffects) do
+		if now >= data.expiresAt then activeEffects[name] = nil end
+	end
+	local walkSpeed = 16
+	local jumpPower = 50
+	local maxHealth = baseMaxHealth
+	local gravity = baseGravity
+	local glowColor = nil
+	local invis = false
+	local nightVision = false
+	local brightnessDelta = 0
+	local states = {}
+	for name, data in pairs(activeEffects) do
+		local lvl = data.amp + 1
+		table.insert(states, name .. ":" .. lvl)
+		if name == "speed" or name == "swiftness" then walkSpeed += lvl * 10
+		elseif name == "slowness" then walkSpeed = math.max(2, walkSpeed - lvl * 5)
+		elseif name == "jump_boost" then jumpPower += lvl * 18
+		elseif name == "health_boost" then maxHealth = baseMaxHealth + lvl * 40
+		elseif name == "levitation" and hrp then
+			gravity = 0
+			hrp.AssemblyLinearVelocity = Vector3.new(hrp.AssemblyLinearVelocity.X, 8 * lvl, hrp.AssemblyLinearVelocity.Z)
+		elseif name == "slow_falling" then gravity = math.max(25, baseGravity * 0.25)
+		elseif name == "invisibility" then invis = true
+		elseif name == "night_vision" then nightVision = true
+		elseif name == "glowing" then glowColor = Color3.fromRGB(255, 240, 120)
+		end
+	end
+	hum.MaxHealth = maxHealth
+	hum.WalkSpeed = walkSpeed
+	hum.JumpPower = jumpPower
+	hum:SetAttribute("EffectState", table.concat(states, ", "))
+	Workspace.Gravity = gravity
+	local hl = char:FindFirstChild("CmdGlowHighlight")
+	if glowColor then
+		if not hl then hl = Instance.new("Highlight"); hl.Name = "CmdGlowHighlight"; hl.Parent = char end
+		hl.FillColor = glowColor
+	elseif hl then hl:Destroy() end
+	for _, d in ipairs(char:GetDescendants()) do
+		if d:IsA("BasePart") and d.Name ~= "HumanoidRootPart" then
+			d.LocalTransparencyModifier = invis and 1 or 0
+		end
+	end
+	if nightVision then
+		Lighting.Brightness = 5; Lighting.Ambient = Color3.fromRGB(210, 225, 255)
+	elseif brightnessDelta == 0 then
+		Lighting.Brightness = 2; Lighting.Ambient = Color3.fromRGB(70, 70, 70)
+	end
+end
+
+local function showBanner(txt)
+	titleBanner.Text = txt
+	titleBanner.Visible = true
+	task.delay(2.2, function()
+		if titleBanner.Text == txt then titleBanner.Visible = false end
+	end)
+end
+
+local function executeCommand(raw)
+	local text = raw:match("^%s*(.-)%s*$")
+	if text == "" or text:sub(1, 1) ~= "/" then return end
+	local args = text:sub(2):split(" ")
+	local cmd = string.lower(args[1] or "")
+	local char = lp.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	if cmd == "effect" then
+		local sub = string.lower(args[2] or "")
+		if sub == "clear" then
+			table.clear(activeEffects); clearAllEffectVisuals(); return
+		end
+		local rawEffect = (args[4] or args[3] or ""):lower():gsub("^minecraft:", "")
+		local duration = tonumber(args[5]) or 30
+		local amp = tonumber(args[6]) or 0
+		activeEffects[rawEffect] = { expiresAt = os.clock() + duration, amp = amp }
+		if hrp then spawnEffectBurst(hrp.Position, Color3.fromRGB(160, 235, 255), 18) end
+	elseif cmd == "tp" and hrp then
+		hrp.CFrame = hrp.CFrame + Vector3.new(0, 12, 0)
+	elseif cmd == "summon" and hrp then
+		summonLightning(hrp.Position)
+	elseif cmd == "time" then
+		local sub = string.lower(args[2] or "day")
+		Lighting.ClockTime = (sub == "night" or sub == "midnight") and 0 or 14
+	elseif cmd == "say" or cmd == "me" or cmd == "title" then
+		showBanner(table.concat(args, " ", 2))
+	elseif cmd == "clear" then
+		table.clear(activeEffects); clearAllEffectVisuals(); fillFolder:ClearAllChildren()
+	elseif cmd == "kill" and hum then
+		hum.Health = 0
+	elseif cmd == "debug" then
+		debugRunning = (string.lower(args[2] or "start") == "start")
+		debugLbl.Visible = debugRunning
+	elseif cmd == "playsound" then
+		local s = Instance.new("Sound")
+		s.SoundId = args[2] or "rbxassetid://9118823102"
+		s.Parent = SoundService; s:Play()
+		task.delay(3, function() if s then s:Destroy() end end)
+	end
+end
+
+local function applySingleDecals(part)
+	for _, c in ipairs(part:GetChildren()) do
+		if c:IsA("Decal") or c:IsA("Texture") then c:Destroy() end
+	end
+	for _, face in ipairs(Enum.NormalId:GetEnumItems()) do
+		local d = Instance.new("Decal")
+		d.Face = face
+		d.Texture = TEX_ID
+		d.Parent = part
+	end
+end
+
+local function summonInFront()
+	local s = sizes[sizeIdx]
+	local char = lp.Character
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	local originPos = hrp and (hrp.Position + hrp.CFrame.LookVector * (6 + s * 0.5)) or Vector3.new(-5.436, 2, 14.273)
+	local oldBlock = Workspace:FindFirstChild("CommandBlock_GUI")
+	if oldBlock then oldBlock:Destroy() end
+	local part = Instance.new("Part")
+	part.Name = "CommandBlock_GUI"
+	part.Size = Vector3.new(s, s, s)
+	part.Position = originPos
+	part.Anchored = true
+	part.Parent = Workspace
+	applySingleDecals(part)
+	blockCommands[part] = ""
+	local click = Instance.new("ClickDetector")
+	click.MaxActivationDistance = 40
+	click.Parent = part
+	click.MouseClick:Connect(function() syncWindowToBlock(part) end)
+end
+
+sizeBtn.MouseButton1Click:Connect(function()
+	sizeIdx = (sizeIdx % #sizes) + 1
+	sizeBtn.Text = string.format("%dx%d", sizes[sizeIdx], sizes[sizeIdx])
+end)
+spawnBtn.MouseButton1Click:Connect(summonInFront)
+helpBtn.MouseButton1Click:Connect(function()
+	helpPanel.Visible = not helpPanel.Visible
+	if helpPanel.Visible then suggestBox.Visible = false else updateSuggestions() end
+end)
+doneBtn.MouseButton1Click:Connect(function()
+	if not updateCommandErrorVisual(true) then return end
+	if activeBlock then blockCommands[activeBlock] = cmdBox.Text end
+	executeCommand(cmdBox.Text)
+	setWindowOpen(false)
+end)
+cancelBtn.MouseButton1Click:Connect(function() setWindowOpen(false) end)
+
+RunService.RenderStepped:Connect(function(dt)
+	if daylightLocked then Lighting.ClockTime = lockedClockTime end
+	if next(activeEffects) ~= nil then applyEffectsTick(dt) end
+	if debugRunning then
+		debugAccum += dt; debugFrames += 1
+		if debugAccum >= 0.25 then
+			debugLbl.Text = string.format("FPS: %.1f  %.1fms", debugFrames / debugAccum, dt * 1000)
+			debugAccum = 0; debugFrames = 0
+		end
+	end
+end)
