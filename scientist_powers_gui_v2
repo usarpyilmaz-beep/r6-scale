@@ -1,0 +1,470 @@
+-- StarterPlayer > StarterPlayerScripts > LocalScript (Scientist Powers GUI v2.0 + Ayar Pencereli)
+local Players = game:GetService("Players")
+local Lighting = game:GetService("Lighting")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local Workspace = game:GetService("Workspace")
+
+local lp = Players.LocalPlayer
+local playerGui = lp:WaitForChild("PlayerGui")
+
+local FONT = Enum.Font.Code
+local baseGravity = Workspace.Gravity
+local baseFOV = 70
+
+-- Durum Değişkenleri
+local activePower = nil
+local teslaActive, teslaAccum = false, 0
+local faradayActive, faradayShield = false, nil
+local keplerActive, keplerOrb, keplerAngle = false, nil, 0
+local currentSettings = {
+	tesla = { intensity = 1, duration = 30, fx = true },
+	gravity = { value = 0.22, duration = 30 },
+	einstein = { speed = 38, fov = 96 },
+	element = { type = "U-235", radioactive = true },
+	faraday = { radius = 11, color = Color3.fromRGB(120, 230, 255) },
+	archimedes = { force = 76 },
+	hawking = { size = 6, mass = 100 },
+	galileo = { zoom = 26 }
+}
+
+local fxFolder = Workspace:FindFirstChild("ScientistFX") or Instance.new("Folder")
+fxFolder.Name = "ScientistFX"
+fxFolder.Parent = Workspace
+
+local old = playerGui:FindFirstChild("ScientistPowersGui")
+if old then old:Destroy() end
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "ScientistPowersGui"
+gui.ResetOnSpawn = false
+gui.DisplayOrder = 999999
+gui.IgnoreGuiInset = true
+gui.Parent = playerGui
+
+-- Temiz Köşeli Bevel Yardımcısı
+local function stylePanel(obj, bg, border, thickness)
+	obj.BackgroundColor3 = bg
+	obj.BorderSizePixel = 0
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = border or Color3.fromRGB(48, 52, 60)
+	stroke.Thickness = thickness or 2
+	stroke.LineJoinMode = Enum.LineJoinMode.Miter
+	stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	stroke.Parent = obj
+end
+
+local function makePixelText(obj, text, color, size, align)
+	obj.Font = FONT
+	obj.Text = text
+	obj.TextColor3 = color or Color3.new(1, 1, 1)
+	obj.TextSize = size or 12
+	obj.TextXAlignment = align or Enum.TextXAlignment.Center
+	obj.TextStrokeTransparency = 1
+end
+
+-- 1. KÜÇÜK YAN BUTON (Kapatınca gözüken)
+local openBtn = Instance.new("TextButton")
+openBtn.Name = "OpenPanelBtn"
+openBtn.AnchorPoint = Vector2.new(1, 0.5)
+openBtn.Size = UDim2.fromOffset(52, 72)
+openBtn.Position = UDim2.new(1, -8, 0.5, 0)
+openBtn.Visible = false
+openBtn.Text = "⚡\nOPEN"
+openBtn.TextColor3 = Color3.fromRGB(130, 235, 255)
+openBtn.ZIndex = 100
+openBtn.Parent = gui
+stylePanel(openBtn, Color3.fromRGB(24, 28, 36), Color3.fromRGB(130, 235, 255), 2)
+makePixelText(openBtn, "⚛️\nOPEN", Color3.fromRGB(130, 235, 255), 11)
+
+-- 2. ANA PANEL
+local mainPanel = Instance.new("Frame")
+mainPanel.Name = "MainPanel"
+mainPanel.AnchorPoint = Vector2.new(0.5, 0.5)
+mainPanel.Size = UDim2.fromOffset(580, 410)
+mainPanel.Position = UDim2.fromScale(0.5, 0.5)
+mainPanel.ZIndex = 10
+mainPanel.Parent = gui
+stylePanel(mainPanel, Color3.fromRGB(24, 27, 32), Color3.fromRGB(75, 80, 92), 3)
+
+local mainPad = Instance.new("UIPadding")
+mainPad.PaddingTop = UDim.new(0, 10)
+mainPad.PaddingBottom = UDim.new(0, 10)
+mainPad.PaddingLeft = UDim.new(0, 12)
+mainPad.PaddingRight = UDim.new(0, 12)
+mainPad.Parent = mainPanel
+
+-- ÜST BAŞLIK (Header)
+local header = Instance.new("Frame")
+header.Size = UDim2.new(1, 0, 0, 34)
+header.BackgroundTransparency = 1
+header.Parent = mainPanel
+
+local titleFrame = Instance.new("Frame")
+titleFrame.Size = UDim2.new(1, -40, 1, 0)
+titleFrame.Parent = header
+stylePanel(titleFrame, Color3.fromRGB(30, 35, 42), Color3.fromRGB(90, 180, 230), 2)
+
+local titleLbl = Instance.new("TextLabel")
+titleLbl.Size = UDim2.new(1, 0, 1, 0)
+titleLbl.BackgroundTransparency = 1
+titleLbl.Parent = titleFrame
+makePixelText(titleLbl, "⚡ SCIENTIST POWERS GUI v2.0 ⚡", Color3.fromRGB(130, 235, 255), 13)
+
+local closeTopBtn = Instance.new("TextButton")
+closeTopBtn.Size = UDim2.fromOffset(32, 34)
+closeTopBtn.Position = UDim2.new(1, -32, 0, 0)
+closeTopBtn.Parent = header
+stylePanel(closeTopBtn, Color3.fromRGB(58, 30, 32), Color3.fromRGB(220, 70, 70), 2)
+makePixelText(closeTopBtn, "X", Color3.fromRGB(255, 120, 120), 12)
+
+-- DURUM BAR (Status Bar)
+local statusBar = Instance.new("Frame")
+statusBar.Size = UDim2.new(1, 0, 0, 22)
+statusBar.Position = UDim2.fromOffset(0, 38)
+statusBar.Parent = mainPanel
+stylePanel(statusBar, Color3.fromRGB(16, 18, 22), Color3.fromRGB(50, 55, 65), 1)
+
+local statusLbl = Instance.new("TextLabel")
+statusLbl.Size = UDim2.new(1, 0, 1, 0)
+statusLbl.BackgroundTransparency = 1
+statusLbl.Parent = statusBar
+makePixelText(statusLbl, "STATUS: EXPERIMENT ACTIVE | CURRENT LOAD: 100% | TARGET: PLAYER_LOCAL", Color3.fromRGB(160, 240, 170), 9)
+
+-- SEKMELER (Tabs)
+local tabsFrame = Instance.new("Frame")
+tabsFrame.Size = UDim2.new(1, 0, 0, 36)
+tabsFrame.Position = UDim2.fromOffset(0, 64)
+tabsFrame.BackgroundTransparency = 1
+tabsFrame.Parent = mainPanel
+
+local tabLayout = Instance.new("UIGridLayout")
+tabLayout.CellSize = UDim2.new(0.25, -6, 1, 0)
+tabLayout.CellPadding = UDim2.fromOffset(8, 0)
+tabLayout.Parent = tabsFrame
+
+local TABS_DATA = {
+	{ name = "PHYSICS", color = Color3.fromRGB(255, 210, 110) },
+	{ name = "CHEMISTRY", color = Color3.fromRGB(115, 255, 145) },
+	{ name = "ELECTRICITY", color = Color3.fromRGB(95, 215, 255) },
+	{ name = "COSMOS", color = Color3.fromRGB(195, 155, 255) }
+}
+
+for _, t in ipairs(TABS_DATA) do
+	local tb = Instance.new("TextButton")
+	tb.Text = t.name
+	tb.TextColor3 = t.color
+	tb.Parent = tabsFrame
+	stylePanel(tb, Color3.fromRGB(28, 32, 40), t.color, 2)
+	makePixelText(tb, t.name, t.color, 11)
+end
+
+-- GÜÇ BUTONLARI ALANI
+local powerGrid = Instance.new("Frame")
+powerGrid.Size = UDim2.new(1, 0, 1, -170)
+powerGrid.Position = UDim2.fromOffset(0, 106)
+powerGrid.BackgroundTransparency = 1
+powerGrid.Parent = mainPanel
+
+local gridLayout = Instance.new("UIGridLayout")
+gridLayout.CellSize = UDim2.new(0.5, -6, 0, 44)
+gridLayout.CellPadding = UDim2.fromOffset(12, 10)
+gridLayout.Parent = powerGrid
+
+-- ALT BUTONLAR (Bottom Row)
+local bottomRow = Instance.new("Frame")
+bottomRow.Size = UDim2.new(1, 0, 0, 36)
+bottomRow.Position = UDim2.new(0, 0, 1, -36)
+bottomRow.BackgroundTransparency = 1
+bottomRow.Parent = mainPanel
+
+local resetBtn = Instance.new("TextButton")
+resetBtn.Size = UDim2.new(0.5, -6, 1, 0)
+resetBtn.Parent = bottomRow
+stylePanel(resetBtn, Color3.fromRGB(64, 28, 32), Color3.fromRGB(235, 75, 75), 2)
+makePixelText(resetBtn, "RESET ALL POWERS", Color3.fromRGB(255, 120, 120), 12)
+
+local closeBtn = Instance.new("TextButton")
+closeBtn.Size = UDim2.new(0.5, -6, 1, 0)
+closeBtn.Position = UDim2.new(0.5, 6, 0, 0)
+closeBtn.Parent = bottomRow
+stylePanel(closeBtn, Color3.fromRGB(38, 42, 50), Color3.fromRGB(160, 165, 175), 2)
+makePixelText(closeBtn, "CLOSE PANEL", Color3.fromRGB(220, 225, 235), 12)
+
+-- 3. AYARLAR PENCERESİ (Özellik Ayarları)
+local settingsPanel = Instance.new("Frame")
+settingsPanel.Name = "SettingsPanel"
+settingsPanel.AnchorPoint = Vector2.new(0.5, 0.5)
+settingsPanel.Size = UDim2.fromOffset(460, 340)
+settingsPanel.Position = UDim2.fromScale(0.5, 0.5)
+settingsPanel.Visible = false
+settingsPanel.ZIndex = 50
+settingsPanel.Parent = gui
+stylePanel(settingsPanel, Color3.fromRGB(20, 24, 30), Color3.fromRGB(130, 235, 255), 3)
+
+local setPad = Instance.new("UIPadding")
+setPad.PaddingTop = UDim.new(0, 12)
+setPad.PaddingBottom = UDim.new(0, 12)
+setPad.PaddingLeft = UDim.new(0, 14)
+setPad.PaddingRight = UDim.new(0, 14)
+setPad.Parent = settingsPanel
+
+local setHeader = Instance.new("TextLabel")
+setHeader.Size = UDim2.new(1, 0, 0, 32)
+setHeader.Parent = settingsPanel
+stylePanel(setHeader, Color3.fromRGB(26, 32, 42), Color3.fromRGB(130, 235, 255), 2)
+makePixelText(setHeader, "POWER SETTINGS", Color3.fromRGB(130, 235, 255), 13)
+
+local setDesc = Instance.new("TextLabel")
+setDesc.Size = UDim2.new(1, 0, 0, 48)
+setDesc.Position = UDim2.fromOffset(0, 38)
+setDesc.BackgroundTransparency = 1
+setDesc.TextWrapped = true
+setDesc.Parent = settingsPanel
+makePixelText(setDesc, "Adjust experiment parameters before applying to subject.", Color3.fromRGB(190, 200, 215), 11, Enum.TextXAlignment.Left)
+
+-- Slider / Ayar Alanları
+local sliderFrame = Instance.new("Frame")
+sliderFrame.Size = UDim2.new(1, 0, 0, 52)
+sliderFrame.Position = UDim2.fromOffset(0, 92)
+sliderFrame.Parent = settingsPanel
+stylePanel(sliderFrame, Color3.fromRGB(16, 18, 22), Color3.fromRGB(50, 55, 65), 1)
+
+local sliderLbl = Instance.new("TextLabel")
+sliderLbl.Size = UDim2.new(1, 0, 0, 22)
+sliderLbl.BackgroundTransparency = 1
+sliderLbl.Parent = sliderFrame
+makePixelText(sliderLbl, "INTENSITY / FORCE: 100%", Color3.fromRGB(130, 235, 255), 11, Enum.TextXAlignment.Left)
+sliderLbl.Position = UDim2.fromOffset(8, 4)
+
+local sliderBar = Instance.new("Frame")
+sliderBar.Size = UDim2.new(1, -16, 0, 10)
+sliderBar.Position = UDim2.fromOffset(8, 30)
+sliderBar.Parent = sliderFrame
+stylePanel(sliderBar, Color3.fromRGB(34, 38, 46), Color3.fromRGB(70, 75, 85), 1)
+
+local sliderFill = Instance.new("Frame")
+sliderFill.Size = UDim2.fromScale(0.75, 1)
+sliderFill.BackgroundColor3 = Color3.fromRGB(130, 235, 255)
+sliderFill.BorderSizePixel = 0
+sliderFill.Parent = sliderBar
+
+-- Toggle FX Alanı
+local toggleFXFrame = Instance.new("Frame")
+toggleFXFrame.Size = UDim2.new(1, 0, 0, 44)
+toggleFXFrame.Position = UDim2.fromOffset(0, 150)
+toggleFXFrame.Parent = settingsPanel
+stylePanel(toggleFXFrame, Color3.fromRGB(16, 18, 22), Color3.fromRGB(50, 55, 65), 1)
+
+local fxLbl = Instance.new("TextLabel")
+fxLbl.Size = UDim2.new(0.7, 0, 1, 0)
+fxLbl.Position = UDim2.fromOffset(8, 0)
+fxLbl.BackgroundTransparency = 1
+fxLbl.Parent = toggleFXFrame
+makePixelText(fxLbl, "VISUAL PARTICLES & LIGHTNING", Color3.fromRGB(220, 225, 235), 11, Enum.TextXAlignment.Left)
+
+local fxToggleBtn = Instance.new("TextButton")
+fxToggleBtn.AnchorPoint = Vector2.new(1, 0.5)
+fxToggleBtn.Size = UDim2.fromOffset(64, 26)
+fxToggleBtn.Position = UDim2.new(1, -8, 0.5, 0)
+fxToggleBtn.Parent = toggleFXFrame
+stylePanel(fxToggleBtn, Color3.fromRGB(40, 120, 60), Color3.fromRGB(115, 255, 145), 1)
+makePixelText(fxToggleBtn, "ON", Color3.fromRGB(255, 255, 255), 10)
+
+-- Ayar Alt Butonları
+local setApplyBtn = Instance.new("TextButton")
+setApplyBtn.Size = UDim2.new(0.5, -6, 0, 36)
+setApplyBtn.Position = UDim2.new(0, 0, 1, -36)
+setApplyBtn.Parent = settingsPanel
+stylePanel(setApplyBtn, Color3.fromRGB(32, 96, 54), Color3.fromRGB(115, 255, 145), 2)
+makePixelText(setApplyBtn, "APPLY EXPERIMENT", Color3.fromRGB(255, 255, 255), 11)
+
+local setBackBtn = Instance.new("TextButton")
+setBackBtn.Size = UDim2.new(0.5, -6, 0, 36)
+setBackBtn.Position = UDim2.new(0.5, 6, 1, -36)
+setBackBtn.Parent = settingsPanel
+stylePanel(setBackBtn, Color3.fromRGB(48, 52, 60), Color3.fromRGB(160, 165, 175), 2)
+makePixelText(setBackBtn, "BACK", Color3.fromRGB(220, 225, 235), 11)
+
+-- Mekanik Fonksiyonlar
+local function getRig()
+	local char = lp.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	return char, hum, hrp
+end
+
+local function spawnArcBolt(pos)
+	local bolt = Instance.new("Part")
+	bolt.Size = Vector3.new(0.45, math.random(8, 16), 0.45)
+	bolt.Material = Enum.Material.Neon
+	bolt.Color = Color3.fromRGB(115, 225, 255)
+	bolt.Anchored = true
+	bolt.CanCollide = false
+	bolt.CFrame = CFrame.new(pos + Vector3.new(math.random(-6, 6), math.random(2, 7), math.random(-6, 6)))
+		* CFrame.Angles(math.rad(math.random(-35, 35)), math.rad(math.random(0, 360)), math.rad(math.random(-35, 35)))
+	bolt.Parent = fxFolder
+
+	local light = Instance.new("PointLight")
+	light.Color = Color3.fromRGB(115, 225, 255)
+	light.Range = 16
+	light.Brightness = 5
+	light.Parent = bolt
+
+	task.delay(0.14, function() if bolt then bolt:Destroy() end end)
+end
+
+local function applyPower(key)
+	local char, hum, hrp = getRig()
+	if not hrp or not hum then return end
+
+	if key == "TESLA" then
+		teslaActive = true
+		statusLbl.Text = "STATUS: TESLA COIL ACTIVE [DISCHARGING]"
+		statusLbl.TextColor3 = Color3.fromRGB(115, 225, 255)
+	elseif key == "NEWTON" then
+		Workspace.Gravity = baseGravity * 0.22
+		statusLbl.Text = "STATUS: NEWTON GRAVITY BENT [LOW-G]"
+		statusLbl.TextColor3 = Color3.fromRGB(255, 210, 110)
+	elseif key == "EINSTEIN" then
+		hum.WalkSpeed = 38
+		local cam = Workspace.CurrentCamera
+		if cam then cam.FieldOfView = 96 end
+		statusLbl.Text = "STATUS: RELATIVITY WARP ACTIVE"
+		statusLbl.TextColor3 = Color3.fromRGB(220, 150, 255)
+	elseif key == "ELEMENT" then
+		local cube = Instance.new("Part")
+		cube.Size = Vector3.new(3, 3, 3)
+		cube.Material = Enum.Material.Neon
+		cube.Color = Color3.fromRGB(115, 255, 145)
+		cube.Position = hrp.Position + hrp.CFrame.LookVector * 6
+		cube.Parent = fxFolder
+		statusLbl.Text = "STATUS: ELEMENT U-92 MANIFESTED"
+		statusLbl.TextColor3 = Color3.fromRGB(115, 255, 145)
+	elseif key == "FARADAY" then
+		if faradayShield then faradayShield:Destroy() end
+		local shield = Instance.new("Part")
+		shield.Shape = Enum.PartType.Ball
+		shield.Material = Enum.Material.ForceField
+		shield.Color = Color3.fromRGB(120, 230, 255)
+		shield.Size = Vector3.new(11, 11, 11)
+		shield.CanCollide = false
+		shield.CFrame = hrp.CFrame
+		shield.Parent = fxFolder
+		local w = Instance.new("WeldConstraint")
+		w.Part0 = shield; w.Part1 = hrp; w.Parent = shield
+		faradayShield = shield
+		statusLbl.Text = "STATUS: FARADAY CAGE DEPLOYED"
+		statusLbl.TextColor3 = Color3.fromRGB(150, 240, 255)
+	elseif key == "ARCHIMEDES" then
+		hrp.AssemblyLinearVelocity = Vector3.new(hrp.AssemblyLinearVelocity.X, 76, hrp.AssemblyLinearVelocity.Z)
+		statusLbl.Text = "STATUS: ARCHIMEDES UP-THRUST APPLIED"
+		statusLbl.TextColor3 = Color3.fromRGB(115, 175, 255)
+	elseif key == "HAWKING" then
+		local hole = Instance.new("Part")
+		hole.Shape = Enum.PartType.Ball
+		hole.Size = Vector3.new(6, 6, 6)
+		hole.Color = Color3.fromRGB(10, 10, 14)
+		hole.Material = Enum.Material.SmoothPlastic
+		hole.Anchored = true
+		hole.CanCollide = false
+		hole.Position = hrp.Position + hrp.CFrame.LookVector * 12
+		hole.Parent = fxFolder
+		task.delay(5, function() if hole then hole:Destroy() end end)
+		statusLbl.Text = "STATUS: HAWKING SINGULARITY FORMED"
+		statusLbl.TextColor3 = Color3.fromRGB(180, 110, 255)
+	elseif key == "GALILEO" then
+		local cam = Workspace.CurrentCamera
+		if cam then cam.FieldOfView = 26 end
+		statusLbl.Text = "STATUS: GALILEO TELESCOPIC FOCUS"
+		statusLbl.TextColor3 = Color3.fromRGB(255, 245, 155)
+	end
+end
+
+local function openSettings(key, label)
+	activePower = key
+	setHeader.Text = label .. " - SETTINGS"
+	sliderLbl.Text = "EXPERIMENT INTENSITY / FORCE: 100%"
+	mainPanel.Visible = false
+	settingsPanel.Visible = true
+end
+
+-- Güç Butonları Verisi
+local POWERS_DATA = {
+	{ name = "TESLA COIL\n[ACTIVE]", color = Color3.fromRGB(95, 215, 255), key = "TESLA" },
+	{ name = "NEWTON GRAVITY\n[LOW-G / HEAVY-G]", color = Color3.fromRGB(255, 210, 110), key = "NEWTON" },
+	{ name = "EINSTEIN RELATIVITY\nSPEED BOOST", color = Color3.fromRGB(220, 150, 255), key = "EINSTEIN" },
+	{ name = "ELEMENT TRANSFORMATION\nU-92 / Element", color = Color3.fromRGB(115, 255, 145), key = "ELEMENT" },
+	{ name = "FARADAY CAGE\nENERGY SHIELD", color = Color3.fromRGB(150, 240, 255), key = "FARADAY" },
+	{ name = "ARCHIMEDES BUOYANCY\nUP-THRUST FORCE", color = Color3.fromRGB(115, 175, 255), key = "ARCHIMEDES" },
+	{ name = "HAWKING SINGULARITY\nBLACK HOLE", color = Color3.fromRGB(195, 155, 255), key = "HAWKING" },
+	{ name = "GALILEO OPTICS\nTELESCOPE ZOOM", color = Color3.fromRGB(255, 245, 155), key = "GALILEO" }
+}
+
+for _, p in ipairs(POWERS_DATA) do
+	local btn = Instance.new("TextButton")
+	btn.Parent = powerGrid
+	stylePanel(btn, Color3.fromRGB(32, 36, 44), p.color, 2)
+	makePixelText(btn, p.name, p.color, 11)
+	btn.MouseButton1Click:Connect(function()
+		openSettings(p.key, p.name:split("\n")[1])
+	end)
+end
+
+-- Bağlantılar (Tıklama Olayları)
+setApplyBtn.MouseButton1Click:Connect(function()
+	if activePower then
+		applyPower(activePower)
+	end
+	settingsPanel.Visible = false
+	mainPanel.Visible = true
+end)
+
+setBackBtn.MouseButton1Click:Connect(function()
+	settingsPanel.Visible = false
+	mainPanel.Visible = true
+end)
+
+local function closeMain()
+	mainPanel.Visible = false
+	settingsPanel.Visible = false
+	openBtn.Visible = true
+end
+
+local function openMain()
+	openBtn.Visible = false
+	mainPanel.Visible = true
+end
+
+closeBtn.MouseButton1Click:Connect(closeMain)
+closeTopBtn.MouseButton1Click:Connect(closeMain)
+openBtn.MouseButton1Click:Connect(openMain)
+
+resetBtn.MouseButton1Click:Connect(function()
+	teslaActive = false
+	if faradayShield then faradayShield:Destroy(); faradayShield = nil end
+	fxFolder:ClearAllChildren()
+	Workspace.Gravity = baseGravity
+	local cam = Workspace.CurrentCamera
+	if cam then cam.FieldOfView = baseFOV end
+	local _, hum = getRig()
+	if hum then
+		hum.WalkSpeed = 16
+		hum.JumpPower = 50
+	end
+	statusLbl.Text = "STATUS: EXPERIMENT RESET | TARGET: PLAYER_LOCAL"
+	statusLbl.TextColor3 = Color3.fromRGB(160, 240, 170)
+end)
+
+-- Render Döngüsü (Arklar ve Efektler)
+RunService.RenderStepped:Connect(function(dt)
+	if teslaActive then
+		teslaAccum += dt
+		if teslaAccum >= 0.15 then
+			teslaAccum = 0
+			local _, _, hrp = getRig()
+			if hrp then spawnArcBolt(hrp.Position) end
+		end
+	end
+end)
