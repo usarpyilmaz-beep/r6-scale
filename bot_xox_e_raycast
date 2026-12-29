@@ -1,0 +1,664 @@
+-- bot_xox_e_raycast (No ProximityPrompt - E Raycast XOX + Mini Cube Robot + AI Adapt)
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local Workspace = game:GetService("Workspace")
+
+local lp = Players.LocalPlayer
+local playerGui = lp:WaitForChild("PlayerGui")
+
+local HUMAN = "O"
+local BOT = "X"
+local FONT = Enum.Font.Code
+
+local DIFFICULTIES = { "KOLAY", "TAKTİK", "BLOK" }
+local diffIndex = 3
+
+local board = table.create(9, "")
+local history = {}
+local gameOver = false
+local botThinking = false
+local moveCount = 0
+
+local arenaFolder = nil
+local cellParts = {}
+local cellButtons = {}
+local statusLabelRef = nil
+local winLineRef = nil
+local panelVisible = false
+local turnToken = 0
+
+local robotRootCF = nil
+local robotParts = {}
+local eyeLeftPupil, eyeRightPupil = nil, nil
+local ringParts = {}
+local ringSpinGroup = {}
+local animConn = nil
+
+local botMood = "IDLE" -- IDLE | THINK | HAPPY
+local moodUntil = 0
+
+local WIN_LINES = {
+	{1, 2, 3}, {4, 5, 6}, {7, 8, 9},
+	{1, 4, 7}, {2, 5, 8}, {3, 6, 9},
+	{1, 5, 9}, {3, 5, 7},
+}
+
+local function getDifficulty()
+	return DIFFICULTIES[diffIndex]
+end
+
+local function checkWinner(state)
+	for _, line in ipairs(WIN_LINES) do
+		local a, b, c = state[line[1]], state[line[2]], state[line[3]]
+		if a ~= "" and a == b and b == c then
+			return a, line
+		end
+	end
+	for i = 1, 9 do
+		if state[i] == "" then return nil, nil end
+	end
+	return "DRAW", nil
+end
+
+local function getEmptyCells(state)
+	local t = {}
+	for i = 1, 9 do
+		if state[i] == "" then table.insert(t, i) end
+	end
+	return t
+end
+
+-- Taktikci V2 AI
+local function scoreLine(a, b, c)
+	local botN, humN = 0, 0
+	for _, v in ipairs({ a, b, c }) do
+		if v == BOT then botN += 1 elseif v == HUMAN then humN += 1 end
+	end
+	if botN > 0 and humN > 0 then return 0 end
+	if botN == 3 then return 1000 end
+	if humN == 3 then return -1000 end
+	if botN == 2 then return 25 end
+	if humN == 2 then return -35 end
+	if botN == 1 then return 4 end
+	if humN == 1 then return -5 end
+	return 0
+end
+
+local function evaluateBoard(state)
+	local total = 0
+	for _, line in ipairs(WIN_LINES) do
+		total += scoreLine(state[line[1]], state[line[2]], state[line[3]])
+	end
+	if state[5] == BOT then total += 8 elseif state[5] == HUMAN then total -= 8 end
+	return total
+end
+
+local function chooseNewBotMove(state)
+	local empty = getEmptyCells(state)
+	if #empty == 0 then return nil end
+
+	local diff = getDifficulty()
+	if diff == "KOLAY" and math.random() < 0.7 then
+		return empty[math.random(1, #empty)]
+	end
+
+	for _, idx in ipairs(empty) do
+		state[idx] = BOT
+		if checkWinner(state) == BOT then state[idx] = ""; return idx end
+		state[idx] = ""
+	end
+
+	for _, idx in ipairs(empty) do
+		state[idx] = HUMAN
+		if checkWinner(state) == HUMAN then state[idx] = ""; return idx end
+		state[idx] = ""
+	end
+
+	if diff == "TAKTİK" and math.random() < 0.3 then
+		return empty[math.random(1, #empty)]
+	end
+
+	local bestScore = -math.huge
+	local bestMoves = {}
+	for _, idx in ipairs(empty) do
+		state[idx] = BOT
+		local score = evaluateBoard(state)
+		local replies = getEmptyCells(state)
+		if #replies > 0 then
+			local worstReply = math.huge
+			for _, rIdx in ipairs(replies) do
+				state[rIdx] = HUMAN
+				local rScore = evaluateBoard(state)
+				state[rIdx] = ""
+				if rScore < worstReply then worstReply = rScore end
+			end
+			score = score * 0.5 + worstReply * 0.5
+		end
+		state[idx] = ""
+
+		if score > bestScore then
+			bestScore = score
+			bestMoves = { idx }
+		elseif score == bestScore then
+			table.insert(bestMoves, idx)
+		end
+	end
+
+	return bestMoves[math.random(1, #bestMoves)]
+end
+
+local function getAimRaycast()
+	local cam = Workspace.CurrentCamera
+	if not cam then return nil end
+	local mouseLoc = UserInputService:GetMouseLocation()
+	local ray = cam:ViewportPointToRay(mouseLoc.X, mouseLoc.Y)
+
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	local char = lp.Character
+	params.FilterDescendantsInstances = char and { char } or {}
+
+	return Workspace:Raycast(ray.Origin, ray.Direction * 140, params)
+end
+
+local function setBotRingColor(col)
+	for _, r in ipairs(ringParts) do
+		if r and r.Parent then r.Color = col end
+	end
+end
+
+local function updateWinLine(line)
+	if not winLineRef then return end
+	if not line then
+		winLineRef.Visible = false
+		return
+	end
+	local r1, c1 = math.floor((line[1] - 1) / 3), (line[1] - 1) % 3
+	local r3, c3 = math.floor((line[3] - 1) / 3), (line[3] - 1) % 3
+	local p1 = Vector2.new(c1 * 94 + 42, r1 * 94 + 42)
+	local p2 = Vector2.new(c3 * 94 + 42, r3 * 94 + 42)
+	local delta = p2 - p1
+	winLineRef.Size = UDim2.fromOffset(delta.Magnitude + 54, 7)
+	winLineRef.AnchorPoint = Vector2.new(0.5, 0.5)
+	winLineRef.Position = UDim2.fromOffset((p1.X + p2.X) * 0.5, (p1.Y + p2.Y) * 0.5)
+	winLineRef.Rotation = math.deg(math.atan2(delta.Y, delta.X))
+	winLineRef.Visible = true
+end
+
+local function refreshVisuals(customMsg, customColor)
+	for i = 1, 9 do
+		local v = board[i]
+		local btn = cellButtons[i]
+		if btn then
+			btn.Text = v
+			btn.TextColor3 = (v == HUMAN) and Color3.fromRGB(95, 195, 255)
+				or (v == BOT) and Color3.fromRGB(245, 80, 95)
+				or Color3.fromRGB(205, 210, 220)
+		end
+		local part = cellParts[i]
+		if part then
+			local tag = part:FindFirstChild("TagGui") and part.TagGui:FindFirstChild("Txt")
+			if tag then
+				tag.Text = v
+				tag.TextColor3 = (v == HUMAN) and Color3.fromRGB(110, 210, 255)
+					or (v == BOT) and Color3.fromRGB(255, 95, 110)
+					or Color3.fromRGB(160, 168, 180)
+			end
+			part.Color = (v == HUMAN) and Color3.fromRGB(36, 66, 108)
+				or (v == BOT) and Color3.fromRGB(112, 36, 46)
+				or Color3.fromRGB(34, 38, 46)
+		end
+	end
+
+	local winner, line = checkWinner(board)
+	updateWinLine(line)
+
+	if statusLabelRef then
+		if customMsg then
+			statusLabelRef.Text = customMsg
+			statusLabelRef.TextColor3 = customColor or Color3.fromRGB(255, 220, 120)
+		elseif winner == HUMAN then
+			gameOver = true
+			statusLabelRef.Text = "KAZANDIN (O)!"
+			statusLabelRef.TextColor3 = Color3.fromRGB(95, 255, 135)
+		elseif winner == BOT then
+			gameOver = true
+			statusLabelRef.Text = "BOT KAZANDI (X)!"
+			statusLabelRef.TextColor3 = Color3.fromRGB(255, 95, 105)
+		elseif winner == "DRAW" then
+			gameOver = true
+			statusLabelRef.Text = "BERABERE!"
+			statusLabelRef.TextColor3 = Color3.fromRGB(255, 230, 120)
+		else
+			gameOver = false
+			statusLabelRef.Text = string.format("SEN: O | BOT: X | %s | #%d", getDifficulty(), moveCount)
+			statusLabelRef.TextColor3 = Color3.fromRGB(115, 225, 255)
+		end
+	end
+end
+
+local function pushSnapshot()
+	table.insert(history, { board = table.clone(board), moveCount = moveCount })
+end
+
+local function scheduleBotReply()
+	turnToken += 1
+	local myToken = turnToken
+	botThinking = true
+	botMood = "THINK"
+	setBotRingColor(Color3.fromRGB(255, 195, 70))
+	refreshVisuals("BOT DUSUNUYOR...", Color3.fromRGB(255, 210, 110))
+
+	local waitTime = (getDifficulty() == "KOLAY") and 0.70 or 1.0
+	task.delay(waitTime, function()
+		if myToken ~= turnToken or gameOver then
+			botThinking = false
+			botMood = "IDLE"
+			return
+		end
+		local move = chooseNewBotMove(board)
+		if move and board[move] == "" then
+			board[move] = BOT
+			moveCount += 1
+			pushSnapshot()
+			botMood = "HAPPY"
+			moodUntil = os.clock() + 0.85
+			setBotRingColor(Color3.fromRGB(120, 255, 175))
+		end
+		botThinking = false
+		refreshVisuals("BULDU! (X)", Color3.fromRGB(120, 255, 175))
+		task.delay(0.85, function()
+			if myToken == turnToken and not botThinking then
+				setBotRingColor(Color3.fromRGB(25, 225, 255))
+				refreshVisuals()
+			end
+		end)
+	end)
+end
+
+local function playHumanMove(idx)
+	if gameOver or botThinking or board[idx] ~= "" then return end
+	board[idx] = HUMAN
+	moveCount += 1
+	pushSnapshot()
+	refreshVisuals("O YERLESTIRILDI...", Color3.fromRGB(80, 185, 255))
+
+	local winner = checkWinner(board)
+	if not winner then
+		scheduleBotReply()
+	end
+end
+
+local function makePart(parent, size, cf, color, mat, meshType)
+	local p = Instance.new("Part")
+	p.Size = size
+	p.CFrame = cf
+	p.Color = color
+	p.Material = mat or Enum.Material.SmoothPlastic
+	p.Anchored = true
+	p.CanCollide = false
+	p.Parent = parent
+	if meshType then
+		local m = Instance.new("SpecialMesh")
+		m.MeshType = meshType
+		m.Parent = p
+	end
+	return p
+end
+
+local function addRobotPart(parent, rootCF, offset, size, color, mat, meshType, group)
+	local p = makePart(parent, size, rootCF * offset, color, mat, meshType)
+	table.insert(robotParts, { part = p, offset = offset, group = group or "HEAD" })
+	return p
+end
+
+local function addCircleRing(parent, rootCF, yOffset, radius, thickness, segments, color, spinSpeed)
+	local segLen = (2 * math.pi * radius / segments) * 1.15
+	for s = 0, segments - 1 do
+		local angle = (s / segments) * math.pi * 2
+		local x = math.cos(angle) * radius
+		local z = math.sin(angle) * radius
+		local localCF = CFrame.new(x, yOffset, z) * CFrame.Angles(0, -angle, 0)
+		local seg = makePart(parent, Vector3.new(thickness, thickness, segLen), rootCF * localCF, color, Enum.Material.Neon)
+		table.insert(ringParts, seg)
+		table.insert(ringSpinGroup, {
+			part = seg,
+			radius = radius,
+			y = yOffset,
+			angle = angle,
+			speed = spinSpeed or 1.2,
+		})
+	end
+end
+
+local function summonSmallArenaAt(pos)
+	if animConn then animConn:Disconnect(); animConn = nil end
+	if arenaFolder then arenaFolder:Destroy() end
+	table.clear(cellParts)
+	table.clear(robotParts)
+	table.clear(ringParts)
+	table.clear(ringSpinGroup)
+
+	arenaFolder = Instance.new("Folder")
+	arenaFolder.Name = "BotXOX_MiniArena"
+	arenaFolder.Parent = Workspace
+
+	local cam = Workspace.CurrentCamera
+	local basePos = pos + Vector3.new(0, 0.16, 0)
+	local lookTarget = cam and Vector3.new(cam.CFrame.Position.X, basePos.Y, cam.CFrame.Position.Z) or (basePos + Vector3.new(0, 0, -1))
+	local rootCF = CFrame.lookAt(basePos, lookTarget)
+
+	makePart(arenaFolder, Vector3.new(4.3, 0.28, 4.3), rootCF * CFrame.new(0, -0.14, 0), Color3.fromRGB(64, 68, 78), Enum.Material.Metal)
+	makePart(arenaFolder, Vector3.new(3.95, 0.32, 3.95), rootCF * CFrame.new(0, -0.12, 0), Color3.fromRGB(16, 17, 21))
+
+	for i = 1, 9 do
+		local r = math.floor((i - 1) / 3) - 1
+		local c = (i - 1) % 3 - 1
+		local cell = makePart(arenaFolder, Vector3.new(1.16, 0.20, 1.16), rootCF * CFrame.new(c * 1.28, 0.03, r * 1.28), Color3.fromRGB(34, 38, 46))
+		cell.Name = "Cell_" .. i
+
+		local bg = Instance.new("BillboardGui")
+		bg.Name = "TagGui"
+		bg.Size = UDim2.fromOffset(36, 36)
+		bg.StudsOffset = Vector3.new(0, 0.22, 0)
+		bg.AlwaysOnTop = true
+		bg.Parent = cell
+
+		local txt = Instance.new("TextLabel")
+		txt.Name = "Txt"
+		txt.Size = UDim2.fromScale(1, 1)
+		txt.BackgroundTransparency = 1
+		txt.Font = FONT
+		txt.TextSize = 20
+		txt.TextStrokeTransparency = 1
+		txt.TextXAlignment = Enum.TextXAlignment.Center
+		txt.TextYAlignment = Enum.TextYAlignment.Center
+		txt.Parent = bg
+
+		local cd = Instance.new("ClickDetector")
+		cd.MaxActivationDistance = 60
+		cd.Parent = cell
+		cd.MouseClick:Connect(function() playHumanMove(i) end)
+		cellParts[i] = cell
+	end
+
+	robotRootCF = rootCF * CFrame.new(0, 2.85, -1.9)
+
+	local DARK_RED = Color3.fromRGB(145, 22, 38)
+	local GRAY = Color3.fromRGB(128, 132, 140)
+	local YELLOW = Color3.fromRGB(255, 215, 35)
+	local RED = Color3.fromRGB(235, 38, 48)
+	local BLUE = Color3.fromRGB(25, 225, 255)
+	local BLACK = Color3.fromRGB(18, 18, 22)
+	local WHITE = Color3.fromRGB(250, 252, 255)
+
+	addRobotPart(arenaFolder, robotRootCF, CFrame.new(0, 0, 0), Vector3.new(2.05, 1.72, 1.68), DARK_RED, Enum.Material.Metal, nil, "HEAD")
+	addRobotPart(arenaFolder, robotRootCF, CFrame.new(0, 0, 0.14), Vector3.new(1.78, 1.44, 1.54), GRAY, Enum.Material.SmoothPlastic, nil, "HEAD")
+
+	addRobotPart(arenaFolder, robotRootCF, CFrame.new(-0.46, 0.14, 0.90), Vector3.new(0.52, 0.66, 0.12), YELLOW, Enum.Material.Neon, Enum.MeshType.Sphere, "HEAD")
+	addRobotPart(arenaFolder, robotRootCF, CFrame.new(-0.46, 0.14, 0.94), Vector3.new(0.40, 0.54, 0.12), WHITE, Enum.Material.SmoothPlastic, Enum.MeshType.Sphere, "HEAD")
+	eyeLeftPupil = addRobotPart(arenaFolder, robotRootCF, CFrame.new(-0.46, 0.14, 0.99), Vector3.new(0.22, 0.32, 0.12), BLACK, Enum.Material.SmoothPlastic, Enum.MeshType.Sphere, "HEAD")
+
+	addRobotPart(arenaFolder, robotRootCF, CFrame.new(0.48, 0.22, 0.90), Vector3.new(0.48, 0.48, 0.12), RED, Enum.Material.Neon, Enum.MeshType.Sphere, "HEAD")
+	addRobotPart(arenaFolder, robotRootCF, CFrame.new(0.48, 0.22, 0.94), Vector3.new(0.35, 0.35, 0.12), WHITE, Enum.Material.SmoothPlastic, Enum.MeshType.Sphere, "HEAD")
+	eyeRightPupil = addRobotPart(arenaFolder, robotRootCF, CFrame.new(0.48, 0.22, 0.99), Vector3.new(0.18, 0.18, 0.12), BLACK, Enum.Material.SmoothPlastic, Enum.MeshType.Sphere, "HEAD")
+
+	addRobotPart(arenaFolder, robotRootCF, CFrame.new(0.46, -0.36, 0.92), Vector3.new(0.48, 0.16, 0.10), BLACK, Enum.Material.SmoothPlastic, Enum.MeshType.Sphere, "HEAD")
+
+	addRobotPart(arenaFolder, robotRootCF, CFrame.new(-1.38, -0.25, 0.18), Vector3.new(0.56, 0.56, 0.56), DARK_RED, Enum.Material.Metal, nil, "LEFT_ARM")
+	addRobotPart(arenaFolder, robotRootCF, CFrame.new(-1.38, -0.25, 0.34), Vector3.new(0.38, 0.38, 0.38), GRAY, Enum.Material.SmoothPlastic, nil, "LEFT_ARM")
+
+	addRobotPart(arenaFolder, robotRootCF, CFrame.new(1.38, -0.25, 0.18), Vector3.new(0.56, 0.56, 0.56), DARK_RED, Enum.Material.Metal, nil, "RIGHT_ARM")
+	addRobotPart(arenaFolder, robotRootCF, CFrame.new(1.38, -0.25, 0.34), Vector3.new(0.38, 0.38, 0.38), GRAY, Enum.Material.SmoothPlastic, nil, "RIGHT_ARM")
+
+	addCircleRing(arenaFolder, robotRootCF, -1.08, 0.82, 0.11, 14, BLUE, 1.3)
+	addCircleRing(arenaFolder, robotRootCF, -1.36, 0.54, 0.10, 12, BLUE, -1.9)
+	addCircleRing(arenaFolder, robotRootCF, -1.62, 0.28, 0.09, 10, BLUE, 2.5)
+
+	local t0 = os.clock()
+	animConn = RunService.RenderStepped:Connect(function()
+		if not arenaFolder or not arenaFolder.Parent or not robotRootCF then return end
+		local now = os.clock()
+		local elapsed = now - t0
+
+		if botMood == "HAPPY" and now > moodUntil then
+			botMood = "IDLE"
+		end
+
+		local bob = math.sin(elapsed * 3.2) * 0.14
+		local tilt = math.sin(elapsed * 2.0) * 0.05
+		local eyeShift = math.sin(elapsed * 2.4) * 0.05
+		local leftArmAngle = math.sin(elapsed * 3.4) * 0.28
+		local rightArmAngle = -math.sin(elapsed * 3.4) * 0.28
+
+		if botMood == "THINK" then
+			tilt = math.sin(elapsed * 5.2) * 0.18
+			eyeShift = math.sin(elapsed * 7.5) * 0.12
+			leftArmAngle = 0.85 + math.sin(elapsed * 8.0) * 0.25
+			rightArmAngle = -0.35 + math.cos(elapsed * 6.0) * 0.20
+		elseif botMood == "HAPPY" then
+			bob = math.abs(math.sin((moodUntil - now) * 16)) * 0.45
+			tilt = math.sin(now * 22) * 0.10
+			leftArmAngle = 2.25 + math.sin(now * 24) * 0.45
+			rightArmAngle = -2.25 - math.sin(now * 24) * 0.45
+		end
+
+		local curRoot = robotRootCF * CFrame.new(0, bob, 0) * CFrame.Angles(0, 0, tilt)
+		local leftPivot = CFrame.new(-1.12, -0.05, 0.18) * CFrame.Angles(0, 0, leftArmAngle)
+		local rightPivot = CFrame.new(1.12, -0.05, 0.18) * CFrame.Angles(0, 0, rightArmAngle)
+
+		for _, item in ipairs(robotParts) do
+			if item.part and item.part.Parent then
+				if item.group == "LEFT_ARM" then
+					local rel = CFrame.new(1.12, 0.05, -0.18) * item.offset
+					item.part.CFrame = curRoot * leftPivot * rel
+				elseif item.group == "RIGHT_ARM" then
+					local rel = CFrame.new(-1.12, 0.05, -0.18) * item.offset
+					item.part.CFrame = curRoot * rightPivot * rel
+				else
+					local off = item.offset
+					if item.part == eyeLeftPupil or item.part == eyeRightPupil then
+						off = off * CFrame.new(eyeShift, 0, 0)
+					end
+					item.part.CFrame = curRoot * off
+				end
+			end
+		end
+
+		local spinMult = (botMood == "THINK") and 3.8 or ((botMood == "HAPPY") and 5.2 or 1.2)
+		for _, r in ipairs(ringSpinGroup) do
+			if r.part and r.part.Parent then
+				local a = r.angle + elapsed * r.speed * spinMult
+				local x = math.cos(a) * r.radius
+				local z = math.sin(a) * r.radius
+				r.part.CFrame = curRoot * CFrame.new(x, r.y, z) * CFrame.Angles(0, -a, 0)
+			end
+		end
+	end)
+
+	refreshVisuals()
+end
+
+-- Alt Dock + Sag Kompakt Panel
+local oldGui = playerGui:FindFirstChild("XOXDockGui")
+if oldGui then oldGui:Destroy() end
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "XOXDockGui"
+gui.ResetOnSpawn = false
+gui.DisplayOrder = 999999
+gui.IgnoreGuiInset = true
+gui.Parent = playerGui
+
+local dock = Instance.new("Frame")
+dock.AnchorPoint = Vector2.new(0.5, 1)
+dock.Size = UDim2.fromOffset(470, 50)
+dock.Position = UDim2.new(0.5, 0, 1, -14)
+dock.BackgroundColor3 = Color3.fromRGB(20, 23, 29)
+dock.BorderSizePixel = 0
+dock.Parent = gui
+local ds = Instance.new("UIStroke"); ds.Color = Color3.fromRGB(115, 225, 255); ds.Thickness = 2; ds.Parent = dock
+
+local summonBtn = Instance.new("TextButton")
+summonBtn.Size = UDim2.new(0.45, -8, 1, -12)
+summonBtn.Position = UDim2.fromOffset(6, 6)
+summonBtn.BackgroundColor3 = Color3.fromRGB(34, 62, 82)
+summonBtn.BorderSizePixel = 0
+summonBtn.Font = FONT; summonBtn.TextSize = 12; summonBtn.TextStrokeTransparency = 1
+summonBtn.TextColor3 = Color3.fromRGB(165, 240, 255)
+summonBtn.Text = "XOX ÇAĞIR"
+summonBtn.Parent = dock
+
+local diffBtn = Instance.new("TextButton")
+diffBtn.Size = UDim2.new(0.32, -6, 1, -12)
+diffBtn.Position = UDim2.new(0.45, 2, 0, 6)
+diffBtn.BackgroundColor3 = Color3.fromRGB(56, 44, 34)
+diffBtn.BorderSizePixel = 0
+diffBtn.Font = FONT; diffBtn.TextSize = 12; diffBtn.TextStrokeTransparency = 1
+diffBtn.TextColor3 = Color3.fromRGB(255, 220, 130)
+diffBtn.Text = "ZORLUK: BLOK"
+diffBtn.Parent = dock
+
+local panelBtn = Instance.new("TextButton")
+panelBtn.Size = UDim2.new(0.23, -8, 1, -12)
+panelBtn.Position = UDim2.new(0.77, 2, 0, 6)
+panelBtn.BackgroundColor3 = Color3.fromRGB(40, 46, 56)
+panelBtn.BorderSizePixel = 0
+panelBtn.Font = FONT; panelBtn.TextSize = 12; panelBtn.TextStrokeTransparency = 1
+panelBtn.TextColor3 = Color3.fromRGB(235, 240, 248)
+panelBtn.Text = "TAHTA"
+panelBtn.Parent = dock
+
+local panel = Instance.new("Frame")
+panel.AnchorPoint = Vector2.new(1, 0.5)
+panel.Size = UDim2.fromOffset(322, 410)
+panel.Position = UDim2.new(1, -16, 0.5, 0)
+panel.BackgroundColor3 = Color3.fromRGB(22, 24, 29)
+panel.BorderSizePixel = 0
+panel.Visible = false
+panel.Parent = gui
+local ps = Instance.new("UIStroke"); ps.Color = Color3.fromRGB(120, 130, 148); ps.Thickness = 2; ps.Parent = panel
+
+local st = Instance.new("TextLabel")
+st.Size = UDim2.new(1, -20, 0, 34)
+st.Position = UDim2.fromOffset(10, 10)
+st.BackgroundColor3 = Color3.fromRGB(14, 16, 20)
+st.BorderSizePixel = 0
+st.Font = FONT; st.TextSize = 12; st.TextStrokeTransparency = 1
+st.Parent = panel
+statusLabelRef = st
+
+local holder = Instance.new("Frame")
+holder.Size = UDim2.fromOffset(274, 274)
+holder.Position = UDim2.fromOffset(24, 54)
+holder.BackgroundColor3 = Color3.fromRGB(12, 13, 16)
+holder.BorderSizePixel = 0
+holder.Parent = panel
+
+local grid = Instance.new("UIGridLayout")
+grid.CellSize = UDim2.fromOffset(82, 82)
+grid.CellPadding = UDim2.fromOffset(12, 12)
+grid.Parent = holder
+
+local wl = Instance.new("Frame")
+wl.BackgroundColor3 = Color3.fromRGB(55, 225, 95)
+wl.BorderSizePixel = 0
+wl.Visible = false
+wl.ZIndex = 20
+wl.Parent = holder
+winLineRef = wl
+
+for i = 1, 9 do
+	local btn = Instance.new("TextButton")
+	btn.BackgroundColor3 = Color3.fromRGB(34, 38, 46)
+	btn.BorderSizePixel = 0
+	btn.Font = FONT; btn.TextSize = 36; btn.TextStrokeTransparency = 1
+	btn.Text = ""
+	btn.Parent = holder
+	cellButtons[i] = btn
+	btn.MouseButton1Click:Connect(function() playHumanMove(i) end)
+end
+
+local undoBtn = Instance.new("TextButton")
+undoBtn.Size = UDim2.new(0.5, -14, 0, 40)
+undoBtn.Position = UDim2.new(0, 10, 1, -52)
+undoBtn.BackgroundColor3 = Color3.fromRGB(48, 56, 72)
+undoBtn.BorderSizePixel = 0
+undoBtn.Font = FONT; undoBtn.TextSize = 11; undoBtn.TextStrokeTransparency = 1
+undoBtn.TextColor3 = Color3.fromRGB(255, 235, 130)
+undoBtn.Text = "GERİ AL"
+undoBtn.Parent = panel
+
+local resetBtn = Instance.new("TextButton")
+resetBtn.Size = UDim2.new(0.5, -14, 0, 40)
+resetBtn.Position = UDim2.new(0.5, 4, 1, -52)
+resetBtn.BackgroundColor3 = Color3.fromRGB(72, 34, 40)
+resetBtn.BorderSizePixel = 0
+resetBtn.Font = FONT; resetBtn.TextSize = 11; resetBtn.TextStrokeTransparency = 1
+resetBtn.TextColor3 = Color3.fromRGB(255, 130, 140)
+resetBtn.Text = "YENİ TUR"
+resetBtn.Parent = panel
+
+summonBtn.MouseButton1Click:Connect(function()
+	local res = getAimRaycast()
+	local p = res and res.Position or (Workspace.CurrentCamera.CFrame.Position + Workspace.CurrentCamera.CFrame.LookVector * 8)
+	summonSmallArenaAt(p)
+end)
+
+diffBtn.MouseButton1Click:Connect(function()
+	diffIndex = (diffIndex % #DIFFICULTIES) + 1
+	diffBtn.Text = "ZORLUK: " .. getDifficulty()
+	refreshVisuals()
+end)
+
+panelBtn.MouseButton1Click:Connect(function()
+	panelVisible = not panelVisible
+	panel.Visible = panelVisible
+end)
+
+undoBtn.MouseButton1Click:Connect(function()
+	if #history <= 1 then return end
+	turnToken += 1
+	botThinking = false
+	botMood = "IDLE"
+	table.remove(history)
+	while #history > 1 and history[#history].moveCount % 2 == 1 do
+		table.remove(history)
+	end
+	local snap = history[#history]
+	board = table.clone(snap.board)
+	moveCount = snap.moveCount
+	gameOver = false
+	refreshVisuals("GERİ ALINDI -> BOT HAZIRLANIYOR", Color3.fromRGB(255, 210, 110))
+	scheduleBotReply()
+end)
+
+resetBtn.MouseButton1Click:Connect(function()
+	turnToken += 1
+	botThinking = false
+	botMood = "IDLE"
+	board = table.create(9, "")
+	table.clear(history)
+	moveCount = 0
+	gameOver = false
+	pushSnapshot()
+	refreshVisuals()
+end)
+
+-- Sadece E tusu (ProximityPrompt yok)
+UserInputService.InputBegan:Connect(function(input, gp)
+	if gp then return end
+	if input.KeyCode == Enum.KeyCode.E then
+		local res = getAimRaycast()
+		if res and res.Instance then
+			local idx = table.find(cellParts, res.Instance)
+			if idx then
+				playHumanMove(idx)
+			end
+		end
+	end
+end)
+
+pushSnapshot()
+refreshVisuals()
