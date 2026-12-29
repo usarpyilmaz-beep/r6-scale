@@ -1,0 +1,475 @@
+-- scientist_lab_v3 (Scientist Powers GUI v2.0 - Fixed)
+local Players = game:GetService("Players")
+local Lighting = game:GetService("Lighting")
+local RunService = game:GetService("RunService")
+local Workspace = game:GetService("Workspace")
+
+local lp = Players.LocalPlayer
+local playerGui = lp:WaitForChild("PlayerGui")
+
+local FONT = Enum.Font.Code
+local baseGravity = Workspace.Gravity
+local baseFOV = 70
+
+local activePower = nil
+local currentSection = "PHYSICS"
+local fxEnabled = true
+local intensityVal = 1.0
+
+local teslaActive, teslaAccum = false, 0
+local faradayShield = nil
+local keplerActive, keplerOrb, keplerAngle = false, nil, 0
+
+local fxFolder = Workspace:FindFirstChild("ScientistLabFX")
+if fxFolder then fxFolder:Destroy() end
+fxFolder = Instance.new("Folder")
+fxFolder.Name = "ScientistLabFX"
+fxFolder.Parent = Workspace
+
+local oldGui = playerGui:FindFirstChild("ScientistLabGui")
+if oldGui then oldGui:Destroy() end
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "ScientistLabGui"
+gui.ResetOnSpawn = false
+gui.DisplayOrder = 999999
+gui.IgnoreGuiInset = true
+gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+gui.Parent = playerGui
+
+local function addBorder(obj, color, thickness)
+	local s = Instance.new("UIStroke")
+	s.Color = color
+	s.Thickness = thickness or 2
+	s.LineJoinMode = Enum.LineJoinMode.Miter
+	s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	s.Parent = obj
+end
+
+local function styleText(obj, txt, color, size, align)
+	obj.Font = FONT
+	obj.Text = txt
+	obj.TextColor3 = color
+	obj.TextSize = size or 12
+	obj.TextXAlignment = align or Enum.TextXAlignment.Center
+	obj.TextStrokeTransparency = 1
+end
+
+local function getRig()
+	local char = lp.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	local hrp = char and char:FindFirstChild("HumanoidRootPart")
+	return char, hum, hrp
+end
+
+-- Kapatinca yanda cikan buton
+local openSideBtn = Instance.new("TextButton")
+openSideBtn.Name = "OpenSideBtn"
+openSideBtn.AnchorPoint = Vector2.new(1, 0.5)
+openSideBtn.Size = UDim2.fromOffset(64, 84)
+openSideBtn.Position = UDim2.new(1, -10, 0.5, 0)
+openSideBtn.BackgroundColor3 = Color3.fromRGB(24, 30, 40)
+openSideBtn.BorderSizePixel = 0
+openSideBtn.Visible = false
+openSideBtn.ZIndex = 50
+openSideBtn.Parent = gui
+addBorder(openSideBtn, Color3.fromRGB(95, 215, 255), 2)
+styleText(openSideBtn, "LAB\nOPEN", Color3.fromRGB(130, 235, 255), 13)
+
+-- Ana Panel
+local mainPanel = Instance.new("Frame")
+mainPanel.Name = "MainPanel"
+mainPanel.AnchorPoint = Vector2.new(0.5, 0.5)
+mainPanel.Size = UDim2.fromOffset(620, 430)
+mainPanel.Position = UDim2.fromScale(0.5, 0.5)
+mainPanel.BackgroundColor3 = Color3.fromRGB(24, 28, 35)
+mainPanel.BorderSizePixel = 0
+mainPanel.ZIndex = 10
+mainPanel.Parent = gui
+addBorder(mainPanel, Color3.fromRGB(95, 185, 235), 3)
+
+-- Baslik
+local titleBar = Instance.new("Frame")
+titleBar.Size = UDim2.new(1, -24, 0, 36)
+titleBar.Position = UDim2.fromOffset(12, 12)
+titleBar.BackgroundColor3 = Color3.fromRGB(32, 39, 50)
+titleBar.BorderSizePixel = 0
+titleBar.ZIndex = 11
+titleBar.Parent = mainPanel
+addBorder(titleBar, Color3.fromRGB(95, 215, 255), 2)
+
+local titleLbl = Instance.new("TextLabel")
+titleLbl.Size = UDim2.new(1, -44, 1, 0)
+titleLbl.Position = UDim2.fromOffset(8, 0)
+titleLbl.BackgroundTransparency = 1
+titleLbl.ZIndex = 12
+titleLbl.Parent = titleBar
+styleText(titleLbl, "SCIENTIST POWERS GUI v2.0", Color3.fromRGB(130, 235, 255), 15, Enum.TextXAlignment.Left)
+
+local closeXBtn = Instance.new("TextButton")
+closeXBtn.Size = UDim2.fromOffset(30, 30)
+closeXBtn.Position = UDim2.new(1, -33, 0.5, -15)
+closeXBtn.BackgroundColor3 = Color3.fromRGB(72, 30, 34)
+closeXBtn.BorderSizePixel = 0
+closeXBtn.ZIndex = 12
+closeXBtn.Parent = titleBar
+addBorder(closeXBtn, Color3.fromRGB(235, 85, 85), 2)
+styleText(closeXBtn, "X", Color3.fromRGB(255, 140, 140), 13)
+
+-- Durum Cubugu
+local statusBar = Instance.new("Frame")
+statusBar.Size = UDim2.new(1, -24, 0, 24)
+statusBar.Position = UDim2.fromOffset(12, 54)
+statusBar.BackgroundColor3 = Color3.fromRGB(14, 17, 22)
+statusBar.BorderSizePixel = 0
+statusBar.ZIndex = 11
+statusBar.Parent = mainPanel
+addBorder(statusBar, Color3.fromRGB(65, 75, 90), 1)
+
+local statusLbl = Instance.new("TextLabel")
+statusLbl.Size = UDim2.new(1, -12, 1, 0)
+statusLbl.Position = UDim2.fromOffset(6, 0)
+statusLbl.BackgroundTransparency = 1
+statusLbl.ZIndex = 12
+statusLbl.Parent = statusBar
+styleText(statusLbl, "STATUS: READY | TARGET: PLAYER_LOCAL", Color3.fromRGB(115, 255, 145), 11, Enum.TextXAlignment.Left)
+
+-- Sekmeler
+local tabsFrame = Instance.new("Frame")
+tabsFrame.Size = UDim2.new(1, -24, 0, 36)
+tabsFrame.Position = UDim2.fromOffset(12, 86)
+tabsFrame.BackgroundTransparency = 1
+tabsFrame.ZIndex = 11
+tabsFrame.Parent = mainPanel
+
+local tabGrid = Instance.new("UIGridLayout")
+tabGrid.CellSize = UDim2.new(0.25, -6, 1, 0)
+tabGrid.CellPadding = UDim2.fromOffset(8, 0)
+tabGrid.Parent = tabsFrame
+
+-- Guc Grid
+local powersFrame = Instance.new("Frame")
+powersFrame.Size = UDim2.new(1, -24, 1, -194)
+powersFrame.Position = UDim2.fromOffset(12, 132)
+powersFrame.BackgroundTransparency = 1
+powersFrame.ZIndex = 11
+powersFrame.Parent = mainPanel
+
+local powerGrid = Instance.new("UIGridLayout")
+powerGrid.CellSize = UDim2.new(0.5, -6, 0, 56)
+powerGrid.CellPadding = UDim2.fromOffset(12, 12)
+powerGrid.Parent = powersFrame
+
+-- Alt Butonlar
+local resetBtn = Instance.new("TextButton")
+resetBtn.Size = UDim2.new(0.5, -18, 0, 38)
+resetBtn.Position = UDim2.new(0, 12, 1, -50)
+resetBtn.BackgroundColor3 = Color3.fromRGB(72, 30, 34)
+resetBtn.BorderSizePixel = 0
+resetBtn.ZIndex = 12
+resetBtn.Parent = mainPanel
+addBorder(resetBtn, Color3.fromRGB(235, 85, 85), 2)
+styleText(resetBtn, "RESET ALL POWERS", Color3.fromRGB(255, 135, 135), 13)
+
+local closeBtn = Instance.new("TextButton")
+closeBtn.Size = UDim2.new(0.5, -18, 0, 38)
+closeBtn.Position = UDim2.new(0.5, 6, 1, -50)
+closeBtn.BackgroundColor3 = Color3.fromRGB(40, 46, 56)
+closeBtn.BorderSizePixel = 0
+closeBtn.ZIndex = 12
+closeBtn.Parent = mainPanel
+addBorder(closeBtn, Color3.fromRGB(170, 180, 195), 2)
+styleText(closeBtn, "CLOSE PANEL", Color3.fromRGB(235, 240, 248), 13)
+
+-- Ayar Penceresi
+local settingsPanel = Instance.new("Frame")
+settingsPanel.Name = "SettingsPanel"
+settingsPanel.AnchorPoint = Vector2.new(0.5, 0.5)
+settingsPanel.Size = UDim2.fromOffset(470, 320)
+settingsPanel.Position = UDim2.fromScale(0.5, 0.5)
+settingsPanel.BackgroundColor3 = Color3.fromRGB(20, 25, 33)
+settingsPanel.BorderSizePixel = 0
+settingsPanel.Visible = false
+settingsPanel.ZIndex = 30
+settingsPanel.Parent = gui
+addBorder(settingsPanel, Color3.fromRGB(130, 235, 255), 3)
+
+local setTitle = Instance.new("TextLabel")
+setTitle.Size = UDim2.new(1, -24, 0, 34)
+setTitle.Position = UDim2.fromOffset(12, 12)
+setTitle.BackgroundColor3 = Color3.fromRGB(30, 38, 50)
+setTitle.BorderSizePixel = 0
+setTitle.ZIndex = 31
+setTitle.Parent = settingsPanel
+addBorder(setTitle, Color3.fromRGB(130, 235, 255), 2)
+styleText(setTitle, "POWER SETTINGS", Color3.fromRGB(130, 235, 255), 14)
+
+local intensityBtn = Instance.new("TextButton")
+intensityBtn.Size = UDim2.new(1, -24, 0, 46)
+intensityBtn.Position = UDim2.fromOffset(12, 64)
+intensityBtn.BackgroundColor3 = Color3.fromRGB(28, 34, 44)
+intensityBtn.BorderSizePixel = 0
+intensityBtn.ZIndex = 31
+intensityBtn.Parent = settingsPanel
+addBorder(intensityBtn, Color3.fromRGB(255, 210, 110), 2)
+styleText(intensityBtn, "INTENSITY: 1.0x (TIKLA DEGISTIR)", Color3.fromRGB(255, 210, 110), 12)
+
+local fxBtn = Instance.new("TextButton")
+fxBtn.Size = UDim2.new(1, -24, 0, 46)
+fxBtn.Position = UDim2.fromOffset(12, 122)
+fxBtn.BackgroundColor3 = Color3.fromRGB(26, 56, 38)
+fxBtn.BorderSizePixel = 0
+fxBtn.ZIndex = 31
+fxBtn.Parent = settingsPanel
+addBorder(fxBtn, Color3.fromRGB(115, 255, 145), 2)
+styleText(fxBtn, "EFFECTS / PARTICLES: ON", Color3.fromRGB(115, 255, 145), 12)
+
+local applyBtn = Instance.new("TextButton")
+applyBtn.Size = UDim2.new(0.5, -18, 0, 40)
+applyBtn.Position = UDim2.new(0, 12, 1, -54)
+applyBtn.BackgroundColor3 = Color3.fromRGB(32, 92, 54)
+applyBtn.BorderSizePixel = 0
+applyBtn.ZIndex = 32
+applyBtn.Parent = settingsPanel
+addBorder(applyBtn, Color3.fromRGB(115, 255, 145), 2)
+styleText(applyBtn, "APPLY", Color3.fromRGB(255, 255, 255), 13)
+
+local backBtn = Instance.new("TextButton")
+backBtn.Size = UDim2.new(0.5, -18, 0, 40)
+backBtn.Position = UDim2.new(0.5, 6, 1, -54)
+backBtn.BackgroundColor3 = Color3.fromRGB(48, 54, 64)
+backBtn.BorderSizePixel = 0
+backBtn.ZIndex = 32
+backBtn.Parent = settingsPanel
+addBorder(backBtn, Color3.fromRGB(170, 180, 195), 2)
+styleText(backBtn, "BACK", Color3.fromRGB(235, 240, 248), 13)
+
+local function spawnArcBolt(pos)
+	local bolt = Instance.new("Part")
+	bolt.Size = Vector3.new(0.45, math.random(8, 15), 0.45)
+	bolt.Material = Enum.Material.Neon
+	bolt.Color = Color3.fromRGB(115, 225, 255)
+	bolt.Anchored = true
+	bolt.CanCollide = false
+	bolt.CFrame = CFrame.new(pos + Vector3.new(math.random(-6, 6), math.random(2, 7), math.random(-6, 6)))
+		* CFrame.Angles(math.rad(math.random(-35, 35)), math.rad(math.random(0, 360)), math.rad(math.random(-35, 35)))
+	bolt.Parent = fxFolder
+	task.delay(0.14, function() if bolt then bolt:Destroy() end end)
+end
+
+local function executePower(key)
+	local _, hum, hrp = getRig()
+	if not hum or not hrp then return end
+
+	if key == "TESLA" then
+		teslaActive = true
+		statusLbl.Text = "STATUS: TESLA COIL ACTIVE (" .. intensityVal .. "x)"
+	elseif key == "NEWTON" then
+		Workspace.Gravity = math.clamp(baseGravity * (0.22 / intensityVal), 15, baseGravity * 2.2)
+		statusLbl.Text = "STATUS: NEWTON GRAVITY APPLIED"
+	elseif key == "EINSTEIN" then
+		hum.WalkSpeed = math.clamp(38 * intensityVal, 16, 90)
+		local cam = Workspace.CurrentCamera
+		if cam then cam.FieldOfView = 96 end
+		statusLbl.Text = "STATUS: EINSTEIN RELATIVITY ACTIVE"
+	elseif key == "ELEMENT" then
+		if fxEnabled then
+			local cube = Instance.new("Part")
+			cube.Size = Vector3.new(3, 3, 3) * math.clamp(intensityVal, 0.7, 2)
+			cube.Material = Enum.Material.Neon
+			cube.Color = Color3.fromRGB(115, 255, 145)
+			cube.Position = hrp.Position + hrp.CFrame.LookVector * 6
+			cube.Parent = fxFolder
+		end
+		statusLbl.Text = "STATUS: ELEMENT U-92 TRANSFORMATION"
+	elseif key == "FARADAY" then
+		if faradayShield then faradayShield:Destroy() end
+		local shield = Instance.new("Part")
+		shield.Shape = Enum.PartType.Ball
+		shield.Material = Enum.Material.ForceField
+		shield.Color = Color3.fromRGB(120, 230, 255)
+		shield.Size = Vector3.new(11, 11, 11) * math.clamp(intensityVal, 0.8, 1.8)
+		shield.CanCollide = false
+		shield.Massless = true
+		shield.CFrame = hrp.CFrame
+		shield.Parent = fxFolder
+		local w = Instance.new("WeldConstraint")
+		w.Part0 = shield; w.Part1 = hrp; w.Parent = shield
+		faradayShield = shield
+		statusLbl.Text = "STATUS: FARADAY CAGE ACTIVE"
+	elseif key == "ARCHIMEDES" then
+		hrp.AssemblyLinearVelocity = Vector3.new(hrp.AssemblyLinearVelocity.X, 72 * intensityVal, hrp.AssemblyLinearVelocity.Z)
+		statusLbl.Text = "STATUS: ARCHIMEDES BUOYANCY"
+	elseif key == "HAWKING" then
+		if fxEnabled then
+			local hole = Instance.new("Part")
+			hole.Shape = Enum.PartType.Ball
+			hole.Size = Vector3.new(6, 6, 6)
+			hole.Color = Color3.fromRGB(10, 10, 14)
+			hole.Anchored = true
+			hole.CanCollide = false
+			hole.Position = hrp.Position + hrp.CFrame.LookVector * 12
+			hole.Parent = fxFolder
+			task.delay(5, function() if hole then hole:Destroy() end end)
+		end
+		statusLbl.Text = "STATUS: HAWKING SINGULARITY"
+	elseif key == "GALILEO" then
+		local cam = Workspace.CurrentCamera
+		if cam then cam.FieldOfView = 26 end
+		statusLbl.Text = "STATUS: GALILEO OPTICS ZOOM"
+	elseif key == "KEPLER" then
+		keplerActive = true
+		if not keplerOrb then
+			keplerOrb = Instance.new("Part")
+			keplerOrb.Shape = Enum.PartType.Ball
+			keplerOrb.Size = Vector3.new(2, 2, 2)
+			keplerOrb.Material = Enum.Material.Neon
+			keplerOrb.Color = Color3.fromRGB(130, 210, 255)
+			keplerOrb.Anchored = true
+			keplerOrb.CanCollide = false
+			keplerOrb.Parent = fxFolder
+		end
+		statusLbl.Text = "STATUS: KEPLER ORBIT ACTIVE"
+	end
+end
+
+local SECTIONS = {
+	PHYSICS = {
+		color = Color3.fromRGB(255, 210, 110),
+		items = {
+			{ title = "NEWTON GRAVITY", sub = "LOW-G / HEAVY-G", key = "NEWTON" },
+			{ title = "EINSTEIN RELATIVITY", sub = "SPEED + FOV WARP", key = "EINSTEIN" },
+			{ title = "ARCHIMEDES BUOYANCY", sub = "UP-THRUST FORCE", key = "ARCHIMEDES" },
+		},
+	},
+	CHEMISTRY = {
+		color = Color3.fromRGB(115, 255, 145),
+		items = {
+			{ title = "ELEMENT TRANSFORMATION", sub = "U-92 / ELEMENT", key = "ELEMENT" },
+		},
+	},
+	ELECTRICITY = {
+		color = Color3.fromRGB(95, 215, 255),
+		items = {
+			{ title = "TESLA COIL", sub = "ARC DISCHARGE", key = "TESLA" },
+			{ title = "FARADAY CAGE", sub = "ENERGY SHIELD", key = "FARADAY" },
+		},
+	},
+	COSMOS = {
+		color = Color3.fromRGB(195, 155, 255),
+		items = {
+			{ title = "HAWKING SINGULARITY", sub = "BLACK HOLE", key = "HAWKING" },
+			{ title = "GALILEO OPTICS", sub = "TELESCOPE ZOOM", key = "GALILEO" },
+			{ title = "KEPLER ORBIT", sub = "SATELLITE RING", key = "KEPLER" },
+		},
+	},
+}
+
+local tabButtons = {}
+local function renderSection(name)
+	currentSection = name
+	for _, child in ipairs(powersFrame:GetChildren()) do
+		if child:IsA("TextButton") then child:Destroy() end
+	end
+	local sec = SECTIONS[name]
+	for _, item in ipairs(sec.items) do
+		local btn = Instance.new("TextButton")
+		btn.BackgroundColor3 = Color3.fromRGB(32, 37, 46)
+		btn.BorderSizePixel = 0
+		btn.ZIndex = 12
+		btn.Parent = powersFrame
+		addBorder(btn, sec.color, 2)
+		styleText(btn, item.title .. "\n[" .. item.sub .. "]", sec.color, 12)
+		btn.MouseButton1Click:Connect(function()
+			activePower = item.key
+			setTitle.Text = item.title .. " - SETTINGS"
+			mainPanel.Visible = false
+			settingsPanel.Visible = true
+		end)
+	end
+	for k, tb in pairs(tabButtons) do
+		tb.BackgroundColor3 = (k == name) and Color3.fromRGB(54, 62, 76) or Color3.fromRGB(26, 30, 38)
+	end
+end
+
+local order = { "PHYSICS", "CHEMISTRY", "ELECTRICITY", "COSMOS" }
+for _, name in ipairs(order) do
+	local sec = SECTIONS[name]
+	local tb = Instance.new("TextButton")
+	tb.BackgroundColor3 = Color3.fromRGB(26, 30, 38)
+	tb.BorderSizePixel = 0
+	tb.ZIndex = 12
+	tb.Parent = tabsFrame
+	addBorder(tb, sec.color, 2)
+	styleText(tb, name, sec.color, 11)
+	tabButtons[name] = tb
+	tb.MouseButton1Click:Connect(function() renderSection(name) end)
+end
+
+intensityBtn.MouseButton1Click:Connect(function()
+	if intensityVal == 1.0 then intensityVal = 1.5
+	elseif intensityVal == 1.5 then intensityVal = 2.0
+	else intensityVal = 1.0 end
+	intensityBtn.Text = string.format("INTENSITY: %.1fx (TIKLA DEGISTIR)", intensityVal)
+end)
+
+fxBtn.MouseButton1Click:Connect(function()
+	fxEnabled = not fxEnabled
+	fxBtn.Text = fxEnabled and "EFFECTS / PARTICLES: ON" or "EFFECTS / PARTICLES: OFF"
+end)
+
+applyBtn.MouseButton1Click:Connect(function()
+	if activePower then executePower(activePower) end
+	settingsPanel.Visible = false
+	mainPanel.Visible = true
+end)
+
+backBtn.MouseButton1Click:Connect(function()
+	settingsPanel.Visible = false
+	mainPanel.Visible = true
+end)
+
+local function hideGui()
+	mainPanel.Visible = false
+	settingsPanel.Visible = false
+	openSideBtn.Visible = true
+end
+
+closeBtn.MouseButton1Click:Connect(hideGui)
+closeXBtn.MouseButton1Click:Connect(hideGui)
+openSideBtn.MouseButton1Click:Connect(function()
+	openSideBtn.Visible = false
+	mainPanel.Visible = true
+end)
+
+resetBtn.MouseButton1Click:Connect(function()
+	teslaActive = false
+	keplerActive = false
+	if faradayShield then faradayShield:Destroy(); faradayShield = nil end
+	if keplerOrb then keplerOrb = nil end
+	fxFolder:ClearAllChildren()
+	Workspace.Gravity = baseGravity
+	local cam = Workspace.CurrentCamera
+	if cam then cam.FieldOfView = baseFOV end
+	local _, hum = getRig()
+	if hum then hum.WalkSpeed = 16; hum.JumpPower = 50 end
+	statusLbl.Text = "STATUS: ALL POWERS RESET"
+end)
+
+renderSection("PHYSICS")
+
+RunService.RenderStepped:Connect(function(dt)
+	local _, _, hrp = getRig()
+	if not hrp then return end
+	if teslaActive and fxEnabled then
+		teslaAccum += dt
+		if teslaAccum >= 0.16 then
+			teslaAccum = 0
+			spawnArcBolt(hrp.Position)
+		end
+	end
+	if keplerActive and keplerOrb and keplerOrb.Parent then
+		keplerAngle += dt * 2.4
+		keplerOrb.Position = hrp.Position + Vector3.new(math.cos(keplerAngle) * 7, 2.5, math.sin(keplerAngle) * 7)
+	end
+end)
