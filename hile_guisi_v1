@@ -1,0 +1,516 @@
+-- hile_guisi_v1 (Hile Guisi v1.0 - Draggable Neon Hub)
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local Workspace = game:GetService("Workspace")
+
+local lp = Players.LocalPlayer
+local playerGui = lp:WaitForChild("PlayerGui")
+
+local oldGui = playerGui:FindFirstChild("HileGuisiV1")
+if oldGui then oldGui:Destroy() end
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "HileGuisiV1"
+gui.ResetOnSpawn = false
+gui.DisplayOrder = 999999
+gui.IgnoreGuiInset = true
+gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+gui.Parent = playerGui
+
+-- Tema renkleri (Renk Degistir butonu ile doner)
+local THEMES = {
+	{ name = "Mavi", accent = Color3.fromRGB(28, 138, 255), accent2 = Color3.fromRGB(85, 195, 255), bg = Color3.fromRGB(24, 30, 52), card = Color3.fromRGB(36, 44, 72) },
+	{ name = "Mor", accent = Color3.fromRGB(150, 70, 255), accent2 = Color3.fromRGB(205, 130, 255), bg = Color3.fromRGB(28, 22, 48), card = Color3.fromRGB(44, 34, 70) },
+	{ name = "Yesil", accent = Color3.fromRGB(32, 195, 115), accent2 = Color3.fromRGB(95, 255, 165), bg = Color3.fromRGB(18, 36, 30), card = Color3.fromRGB(28, 54, 45) },
+	{ name = "Kirmizi", accent = Color3.fromRGB(235, 65, 85), accent2 = Color3.fromRGB(255, 125, 135), bg = Color3.fromRGB(40, 20, 26), card = Color3.fromRGB(60, 30, 38) },
+}
+local themeIdx = 1
+local currentOpacity = 0.08
+
+local states = {
+	Fling = false,
+	Aura = false,
+	Orbit = false,
+	Spider = false,
+	Noclip = false,
+	Speed = false,
+	WalkSpeed = false,
+}
+local activeRunning = false
+local orbitOrb = nil
+local orbitAngle = 0
+
+local function corner(obj, r)
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, r or 10)
+	c.Parent = obj
+end
+
+local function stroke(obj, color, thick)
+	local s = Instance.new("UIStroke")
+	s.Color = color
+	s.Thickness = thick or 1.5
+	s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	s.Parent = obj
+	return s
+end
+
+local function makeDraggable(handle, target)
+	local dragging, dragStart, startPos
+	handle.InputBegan:Connect(function(inp)
+		if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			dragStart = inp.Position
+			startPos = target.Position
+			inp.Changed:Connect(function()
+				if inp.UserInputState == Enum.UserInputState.End then dragging = false end
+			end)
+		end
+	end)
+	UserInputService.InputChanged:Connect(function(inp)
+		if dragging and (inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch) then
+			local delta = inp.Position - dragStart
+			target.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+		end
+	end)
+end
+
+-- Kucultunce / kapatinca acma butonu
+local miniBtn = Instance.new("TextButton")
+miniBtn.Size = UDim2.fromOffset(110, 38)
+miniBtn.Position = UDim2.new(0, 14, 0.5, -19)
+miniBtn.BackgroundColor3 = THEMES[themeIdx].accent
+miniBtn.TextColor3 = Color3.new(1, 1, 1)
+miniBtn.Font = Enum.Font.GothamBold
+miniBtn.TextSize = 13
+miniBtn.Text = "Hile Guisi"
+miniBtn.Visible = false
+miniBtn.Parent = gui
+corner(miniBtn, 10)
+local miniStroke = stroke(miniBtn, THEMES[themeIdx].accent2, 2)
+
+-- Ana Pencere
+local main = Instance.new("Frame")
+main.AnchorPoint = Vector2.new(0.5, 0.5)
+main.Size = UDim2.fromOffset(740, 440)
+main.Position = UDim2.fromScale(0.5, 0.5)
+main.BackgroundColor3 = THEMES[themeIdx].bg
+main.BackgroundTransparency = currentOpacity
+main.BorderSizePixel = 0
+main.Parent = gui
+corner(main, 16)
+local mainStroke = stroke(main, THEMES[themeIdx].accent2, 2)
+
+-- Ust Bar (Surukleme + Baslik + Pencere Tuslari)
+local topBar = Instance.new("Frame")
+topBar.Size = UDim2.new(1, 0, 0, 62)
+topBar.BackgroundTransparency = 1
+topBar.Parent = main
+makeDraggable(topBar, main)
+
+local logoBadge = Instance.new("TextLabel")
+logoBadge.Size = UDim2.fromOffset(48, 48)
+logoBadge.Position = UDim2.fromOffset(18, 10)
+logoBadge.BackgroundColor3 = THEMES[themeIdx].card
+logoBadge.Text = "🐧"
+logoBadge.TextSize = 26
+logoBadge.Font = Enum.Font.GothamBold
+logoBadge.Parent = topBar
+corner(logoBadge, 24)
+local logoStroke = stroke(logoBadge, THEMES[themeIdx].accent2, 2)
+
+local titleLbl = Instance.new("TextLabel")
+titleLbl.Size = UDim2.fromOffset(260, 46)
+titleLbl.Position = UDim2.fromOffset(78, 10)
+titleLbl.BackgroundTransparency = 1
+titleLbl.Text = "Hile Guisi"
+titleLbl.Font = Enum.Font.GothamBlack
+titleLbl.TextSize = 30
+titleLbl.TextColor3 = Color3.new(1, 1, 1)
+titleLbl.TextXAlignment = Enum.TextXAlignment.Left
+titleLbl.Parent = topBar
+
+local function makeWinBtn(txt, xOff)
+	local b = Instance.new("TextButton")
+	b.Size = UDim2.fromOffset(30, 30)
+	b.Position = UDim2.new(1, xOff, 0, 16)
+	b.BackgroundTransparency = 1
+	b.Text = txt
+	b.Font = Enum.Font.GothamBold
+	b.TextSize = 18
+	b.TextColor3 = Color3.fromRGB(220, 230, 255)
+	b.Parent = topBar
+	return b
+end
+local minBtn = makeWinBtn("-", -106)
+local maxBtn = makeWinBtn("□", -70)
+local closeBtn = makeWinBtn("X", -34)
+
+-- Sol Sidebar
+local sidebar = Instance.new("Frame")
+sidebar.Size = UDim2.fromOffset(146, 354)
+sidebar.Position = UDim2.fromOffset(16, 70)
+sidebar.BackgroundColor3 = THEMES[themeIdx].card
+sidebar.BackgroundTransparency = 0.25
+sidebar.Parent = main
+corner(sidebar, 14)
+local sideStroke = stroke(sidebar, THEMES[themeIdx].accent2, 1.2)
+
+local navNames = { "Ana Sayfa", "Ayarlar", "Hakkında", "Discord" }
+local navBtns = {}
+local activeTab = "Ana Sayfa"
+
+-- Orta Panel (Ozellikler)
+local centerCard = Instance.new("Frame")
+centerCard.Size = UDim2.fromOffset(296, 304)
+centerCard.Position = UDim2.fromOffset(174, 70)
+centerCard.BackgroundColor3 = THEMES[themeIdx].card
+centerCard.BackgroundTransparency = 0.22
+centerCard.Parent = main
+corner(centerCard, 14)
+local centerStroke = stroke(centerCard, THEMES[themeIdx].accent2, 1.2)
+
+local centerTitle = Instance.new("TextLabel")
+centerTitle.Size = UDim2.new(1, -24, 0, 30)
+centerTitle.Position = UDim2.fromOffset(14, 10)
+centerTitle.BackgroundTransparency = 1
+centerTitle.Text = "★  Özellikler"
+centerTitle.Font = Enum.Font.GothamBold
+centerTitle.TextSize = 15
+centerTitle.TextColor3 = Color3.new(1, 1, 1)
+centerTitle.TextXAlignment = Enum.TextXAlignment.Left
+centerTitle.Parent = centerCard
+
+local featScroll = Instance.new("Frame")
+featScroll.Size = UDim2.new(1, -20, 1, -48)
+featScroll.Position = UDim2.fromOffset(10, 42)
+featScroll.BackgroundTransparency = 1
+featScroll.Parent = centerCard
+
+local featList = Instance.new("UIListLayout")
+featList.Padding = UDim.new(0, 6)
+featList.Parent = featScroll
+
+local toggleButtons = {}
+local function makeToggleRow(key, label)
+	local row = Instance.new("Frame")
+	row.Size = UDim2.new(1, 0, 0, 31)
+	row.BackgroundColor3 = Color3.fromRGB(22, 28, 46)
+	row.BackgroundTransparency = 0.35
+	row.Parent = featScroll
+	corner(row, 8)
+
+	local lbl = Instance.new("TextLabel")
+	lbl.Size = UDim2.new(1, -68, 1, 0)
+	lbl.Position = UDim2.fromOffset(10, 0)
+	lbl.BackgroundTransparency = 1
+	lbl.Text = label
+	lbl.Font = Enum.Font.GothamSemibold
+	lbl.TextSize = 13
+	lbl.TextColor3 = Color3.fromRGB(235, 240, 255)
+	lbl.TextXAlignment = Enum.TextXAlignment.Left
+	lbl.Parent = row
+
+	local sw = Instance.new("TextButton")
+	sw.Size = UDim2.fromOffset(48, 22)
+	sw.Position = UDim2.new(1, -54, 0.5, -11)
+	sw.BackgroundColor3 = Color3.fromRGB(58, 66, 90)
+	sw.Text = ""
+	sw.AutoButtonColor = false
+	sw.Parent = row
+	corner(sw, 11)
+
+	local knob = Instance.new("Frame")
+	knob.Size = UDim2.fromOffset(18, 18)
+	knob.Position = UDim2.fromOffset(2, 2)
+	knob.BackgroundColor3 = Color3.new(1, 1, 1)
+	knob.Parent = sw
+	corner(knob, 9)
+
+	local function refresh()
+		local on = states[key]
+		sw.BackgroundColor3 = on and THEMES[themeIdx].accent or Color3.fromRGB(58, 66, 90)
+		knob.Position = on and UDim2.fromOffset(28, 2) or UDim2.fromOffset(2, 2)
+	end
+	sw.MouseButton1Click:Connect(function()
+		states[key] = not states[key]
+		refresh()
+	end)
+	toggleButtons[key] = refresh
+	refresh()
+end
+
+makeToggleRow("Fling", "Fling")
+makeToggleRow("Aura", "Auro Telekiness")
+makeToggleRow("Orbit", "Orbit")
+makeToggleRow("Spider", "Spider")
+makeToggleRow("Noclip", "Noclip")
+makeToggleRow("Speed", "Speed")
+makeToggleRow("WalkSpeed", "WalkSpeed")
+
+-- Sag Panel (Kontroller)
+local ctrlCard = Instance.new("Frame")
+ctrlCard.Size = UDim2.fromOffset(244, 174)
+ctrlCard.Position = UDim2.fromOffset(480, 70)
+ctrlCard.BackgroundColor3 = THEMES[themeIdx].card
+ctrlCard.BackgroundTransparency = 0.22
+ctrlCard.Parent = main
+corner(ctrlCard, 14)
+local ctrlStroke = stroke(ctrlCard, THEMES[themeIdx].accent2, 1.2)
+
+local ctrlTitle = Instance.new("TextLabel")
+ctrlTitle.Size = UDim2.new(1, -20, 0, 28)
+ctrlTitle.Position = UDim2.fromOffset(14, 10)
+ctrlTitle.BackgroundTransparency = 1
+ctrlTitle.Text = "▶  Kontroller"
+ctrlTitle.Font = Enum.Font.GothamBold
+ctrlTitle.TextSize = 15
+ctrlTitle.TextColor3 = Color3.new(1, 1, 1)
+ctrlTitle.TextXAlignment = Enum.TextXAlignment.Left
+ctrlTitle.Parent = ctrlCard
+
+local activateBtn = Instance.new("TextButton")
+activateBtn.Size = UDim2.new(1, -24, 0, 54)
+activateBtn.Position = UDim2.fromOffset(12, 46)
+activateBtn.BackgroundColor3 = THEMES[themeIdx].accent
+activateBtn.Text = "▶  Aktif Et"
+activateBtn.Font = Enum.Font.GothamBold
+activateBtn.TextSize = 18
+activateBtn.TextColor3 = Color3.new(1, 1, 1)
+activateBtn.Parent = ctrlCard
+corner(activateBtn, 12)
+local actStroke = stroke(activateBtn, THEMES[themeIdx].accent2, 1.5)
+
+local clearBtn = Instance.new("TextButton")
+clearBtn.Size = UDim2.new(1, -24, 0, 48)
+clearBtn.Position = UDim2.fromOffset(12, 112)
+clearBtn.BackgroundColor3 = Color3.fromRGB(48, 56, 78)
+clearBtn.Text = "🗑  Temizle"
+clearBtn.Font = Enum.Font.GothamBold
+clearBtn.TextSize = 16
+clearBtn.TextColor3 = Color3.new(1, 1, 1)
+clearBtn.Parent = ctrlCard
+corner(clearBtn, 12)
+stroke(clearBtn, Color3.fromRGB(115, 130, 165), 1.2)
+
+-- Sag Alt Panel (Ekstra)
+local extraCard = Instance.new("Frame")
+extraCard.Size = UDim2.fromOffset(244, 120)
+extraCard.Position = UDim2.fromOffset(480, 254)
+extraCard.BackgroundColor3 = THEMES[themeIdx].card
+extraCard.BackgroundTransparency = 0.22
+extraCard.Parent = main
+corner(extraCard, 14)
+local extraStroke = stroke(extraCard, THEMES[themeIdx].accent2, 1.2)
+
+local extraTitle = Instance.new("TextLabel")
+extraTitle.Size = UDim2.new(1, -20, 0, 26)
+extraTitle.Position = UDim2.fromOffset(14, 8)
+extraTitle.BackgroundTransparency = 1
+extraTitle.Text = "🎨  Ekstra"
+extraTitle.Font = Enum.Font.GothamBold
+extraTitle.TextSize = 15
+extraTitle.TextColor3 = Color3.new(1, 1, 1)
+extraTitle.TextXAlignment = Enum.TextXAlignment.Left
+extraTitle.Parent = extraCard
+
+local colorBtn = Instance.new("TextButton")
+colorBtn.Size = UDim2.new(1, -24, 0, 32)
+colorBtn.Position = UDim2.fromOffset(12, 40)
+colorBtn.BackgroundColor3 = Color3.fromRGB(28, 36, 58)
+colorBtn.Text = "Renk Değiştir  (Mavi)  >"
+colorBtn.Font = Enum.Font.GothamSemibold
+colorBtn.TextSize = 12
+colorBtn.TextColor3 = Color3.new(1, 1, 1)
+colorBtn.Parent = extraCard
+corner(colorBtn, 8)
+
+local opacityBtn = Instance.new("TextButton")
+opacityBtn.Size = UDim2.new(1, -24, 0, 32)
+opacityBtn.Position = UDim2.fromOffset(12, 78)
+opacityBtn.BackgroundColor3 = Color3.fromRGB(28, 36, 58)
+opacityBtn.Text = "Arayüz Opaklığı: %92"
+opacityBtn.Font = Enum.Font.GothamSemibold
+opacityBtn.TextSize = 12
+opacityBtn.TextColor3 = Color3.new(1, 1, 1)
+opacityBtn.Parent = extraCard
+corner(opacityBtn, 8)
+
+-- Alt Durum Cubugu
+local statusBar = Instance.new("Frame")
+statusBar.Size = UDim2.fromOffset(550, 38)
+statusBar.Position = UDim2.fromOffset(174, 386)
+statusBar.BackgroundColor3 = THEMES[themeIdx].card
+statusBar.BackgroundTransparency = 0.25
+statusBar.Parent = main
+corner(statusBar, 10)
+local statusStroke = stroke(statusBar, THEMES[themeIdx].accent2, 1.2)
+
+local statusLbl = Instance.new("TextLabel")
+statusLbl.Size = UDim2.new(1, -24, 1, 0)
+statusLbl.Position = UDim2.fromOffset(14, 0)
+statusLbl.BackgroundTransparency = 1
+statusLbl.Text = "✔  Hazır!  |  Hile Guisi v1.0"
+statusLbl.Font = Enum.Font.GothamBold
+statusLbl.TextSize = 13
+statusLbl.TextColor3 = Color3.fromRGB(95, 255, 135)
+statusLbl.TextXAlignment = Enum.TextXAlignment.Left
+statusLbl.Parent = statusBar
+
+-- Tema uygulama
+local function applyTheme()
+	local t = THEMES[themeIdx]
+	main.BackgroundColor3 = t.bg
+	main.BackgroundTransparency = currentOpacity
+	mainStroke.Color = t.accent2
+	logoBadge.BackgroundColor3 = t.card
+	logoStroke.Color = t.accent2
+	sidebar.BackgroundColor3 = t.card
+	sideStroke.Color = t.accent2
+	centerCard.BackgroundColor3 = t.card
+	centerStroke.Color = t.accent2
+	ctrlCard.BackgroundColor3 = t.card
+	ctrlStroke.Color = t.accent2
+	extraCard.BackgroundColor3 = t.card
+	extraStroke.Color = t.accent2
+	statusBar.BackgroundColor3 = t.card
+	statusStroke.Color = t.accent2
+	activateBtn.BackgroundColor3 = t.accent
+	actStroke.Color = t.accent2
+	miniBtn.BackgroundColor3 = t.accent
+	miniStroke.Color = t.accent2
+	colorBtn.Text = "Renk Değiştir  (" .. t.name .. ")  >"
+	for _, fn in pairs(toggleButtons) do fn() end
+	for name, b in pairs(navBtns) do
+		b.BackgroundColor3 = (name == activeTab) and t.accent or Color3.fromRGB(36, 44, 72)
+		b.BackgroundTransparency = (name == activeTab) and 0 or 1
+	end
+end
+
+-- Sidebar butonlari
+for idx, name in ipairs(navNames) do
+	local b = Instance.new("TextButton")
+	b.Size = UDim2.new(1, -14, 0, 38)
+	b.Position = UDim2.fromOffset(7, 10 + (idx - 1) * 44)
+	b.BackgroundColor3 = (name == activeTab) and THEMES[themeIdx].accent or Color3.fromRGB(36, 44, 72)
+	b.BackgroundTransparency = (name == activeTab) and 0 or 1
+	b.Text = name
+	b.Font = Enum.Font.GothamBold
+	b.TextSize = 14
+	b.TextColor3 = Color3.new(1, 1, 1)
+	b.Parent = sidebar
+	corner(b, 9)
+	navBtns[name] = b
+	b.MouseButton1Click:Connect(function()
+		activeTab = name
+		applyTheme()
+		if name == "Hakkında" then
+			statusLbl.Text = "ℹ  Hile Guisi v1.0 | Penguen Edition"
+		elseif name == "Discord" then
+			statusLbl.Text = "ℹ  Discord sekmesi secildi!"
+		elseif name == "Ayarlar" then
+			statusLbl.Text = "⚙  Renk ve opaklik sag altta!"
+		else
+			statusLbl.Text = "✔  Hazır!  |  Hile Guisi v1.0"
+		end
+	end)
+end
+
+-- Ozellik mantigi
+local function resetAll()
+	activeRunning = false
+	for k in pairs(states) do states[k] = false end
+	if orbitOrb then orbitOrb:Destroy(); orbitOrb = nil end
+	local char = lp.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if hum then hum.WalkSpeed = 16 end
+	for _, fn in pairs(toggleButtons) do fn() end
+	statusLbl.Text = "✔  Temizlendi!  |  Hile Guisi v1.0"
+	statusLbl.TextColor3 = Color3.fromRGB(115, 225, 255)
+end
+
+activateBtn.MouseButton1Click:Connect(function()
+	activeRunning = not activeRunning
+	if activeRunning then
+		activateBtn.Text = "⏸  Durdur"
+		statusLbl.Text = "⚡  Aktif!  |  Seçili özellikler çalışıyor"
+		statusLbl.TextColor3 = Color3.fromRGB(95, 255, 135)
+		if states.Orbit and not orbitOrb then
+			orbitOrb = Instance.new("Part")
+			orbitOrb.Shape = Enum.PartType.Ball
+			orbitOrb.Size = Vector3.new(2, 2, 2)
+			orbitOrb.Material = Enum.Material.Neon
+			orbitOrb.Color = THEMES[themeIdx].accent2
+			orbitOrb.Anchored = true
+			orbitOrb.CanCollide = false
+			orbitOrb.Parent = Workspace
+		end
+	else
+		activateBtn.Text = "▶  Aktif Et"
+		statusLbl.Text = "✔  Durduruldu!  |  Hile Guisi v1.0"
+		statusLbl.TextColor3 = Color3.fromRGB(255, 220, 120)
+		if orbitOrb then orbitOrb:Destroy(); orbitOrb = nil end
+	end
+end)
+
+clearBtn.MouseButton1Click:Connect(resetAll)
+
+colorBtn.MouseButton1Click:Connect(function()
+	themeIdx = (themeIdx % #THEMES) + 1
+	applyTheme()
+end)
+
+opacityBtn.MouseButton1Click:Connect(function()
+	if currentOpacity < 0.15 then currentOpacity = 0.25
+	elseif currentOpacity < 0.35 then currentOpacity = 0.45
+	else currentOpacity = 0.08 end
+	main.BackgroundTransparency = currentOpacity
+	opacityBtn.Text = string.format("Arayüz Opaklığı: %%%d", math.floor((1 - currentOpacity) * 100))
+end)
+
+-- Pencere Tuslari
+minBtn.MouseButton1Click:Connect(function()
+	main.Visible = false
+	miniBtn.Visible = true
+end)
+closeBtn.MouseButton1Click:Connect(function()
+	main.Visible = false
+	miniBtn.Visible = true
+end)
+miniBtn.MouseButton1Click:Connect(function()
+	main.Visible = true
+	miniBtn.Visible = false
+end)
+local maximized = false
+maxBtn.MouseButton1Click:Connect(function()
+	maximized = not maximized
+	main.Size = maximized and UDim2.fromOffset(820, 490) or UDim2.fromOffset(740, 440)
+end)
+
+RunService.Stepped:Connect(function(_, dt)
+	local char = lp.Character
+	if not char then return end
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	local hrp = char:FindFirstChild("HumanoidRootPart")
+
+	if activeRunning then
+		if (states.Speed or states.WalkSpeed) and hum then
+			hum.WalkSpeed = states.Speed and 48 or 30
+		end
+		if states.Noclip then
+			for _, p in ipairs(char:GetDescendants()) do
+				if p:IsA("BasePart") then p.CanCollide = false end
+			end
+		end
+		if states.Fling and hrp then
+			hrp.AssemblyAngularVelocity = Vector3.new(0, 60, 0)
+		end
+		if states.Orbit and orbitOrb and hrp then
+			orbitAngle += dt * 3
+			orbitOrb.Position = hrp.Position + Vector3.new(math.cos(orbitAngle) * 6, 2, math.sin(orbitAngle) * 6)
+		end
+	end
+end)
+
+applyTheme()
