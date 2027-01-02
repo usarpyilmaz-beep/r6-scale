@@ -1,0 +1,687 @@
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local Workspace = game:GetService("Workspace")
+local UserInputService = game:GetService("UserInputService")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+local cfg = (type(getgenv) == "function" and getgenv().CHAOS_VORTEX_CONFIG) or {}
+local SCRIPT_NAME = cfg.Name or "chaos_vortex"
+local HUB_IMAGE = cfg.Image or "rbxassetid://0"
+
+local ENGINE_MAX_DENSITY = 100
+local ENGINE_MAX_VEL = 12000
+local ENGINE_MAX_SPIN = 6500
+
+local orbitEnabled = true
+local orbitAllUnanchored = false
+local flingRigsEnabled = false
+local ringEnabled = true
+local orbitRadius = 7.5
+local COOLDOWN = 0.008
+
+local SCAN_INTERVAL = 0.25
+local MAX_ORBIT_TARGETS = 160
+local MAX_ORBIT_SHELL_MARGIN = 2.0
+local ORBIT_PULL_GAIN = 28
+local ORBIT_HEIGHT_OFFSET = 1.6
+local ORBIT_OFFSET = Vector3.new(0, 1.6, 0)
+
+local ringPartCount = 24
+local partScale = 1.0
+local bigAxisThreshold = 8.0
+local bigVolumeThreshold = 350.0
+
+local waveSpeed = 1
+local waveLength = 6.6
+local WAVE_SHAPES = { "Vortex", "Ring", "SineWave", "Helix", "Pulse", "Star", "DNA", "Crown" }
+local waveShapeIdx = 1
+
+local SELF_LAUNCH_COOLDOWN = 0.35
+local SELF_LAUNCH_UP = 135
+local SELF_LAUNCH_BACK = 95
+
+local INNER_RATIO = 4.6 / 6.6
+local NEON_PURPLE = Color3.fromRGB(185, 15, 255)
+local DEEP_PURPLE = Color3.fromRGB(130, 0, 220)
+
+local lastOrbit = setmetatable({}, { __mode = "k" })
+local lastRigFling = setmetatable({}, { __mode = "k" })
+local orbitCache = {}
+local orbitPhase = setmetatable({}, { __mode = "k" })
+local lastScan = 0
+local lastSelfLaunch = 0
+local params = OverlapParams.new()
+params.FilterType = Enum.RaycastFilterType.Exclude
+
+local ringFolder = nil
+local ringParts = {}
+local ringAngle = 0
+
+local function isFinite(n)
+	return type(n) == "number" and n == n and math.abs(n) < math.huge
+end
+
+local function isFiniteVec(vec)
+	return isFinite(vec.X) and isFinite(vec.Y) and isFinite(vec.Z)
+end
+
+local function parseNum(txt, fallback, minVal, maxVal)
+	local cleaned = string.gsub(txt or "", "[,_%s]", "")
+	local n = tonumber(cleaned)
+	if not isFinite(n) then
+		return fallback
+	end
+	if minVal and n < minVal then n = minVal end
+	if maxVal and n > maxVal then n = maxVal end
+	return n
+end
+
+local function getEffectiveOrbitRadius()
+	return math.max(orbitRadius, 1.0)
+end
+
+local function getPurpleShellRadius()
+	local effR = getEffectiveOrbitRadius()
+	local waveFactor = math.clamp(waveLength / 6.6, 0.25, 1.25)
+	return math.max(1.0, effR * waveFactor)
+end
+
+local function getEngineSpeed()
+	local mag = math.abs(waveSpeed)
+	if mag <= 0 then return 0 end
+	local scaled = 95 + (mag ^ 1.18) * 185 + math.log10(math.max(mag, 10)) * 220
+	return math.clamp(scaled, 95, ENGINE_MAX_VEL)
+end
+
+local function getWaveStep(dt)
+	local mag = math.abs(waveSpeed)
+	if mag <= 0 then return 0 end
+	local sign = (waveSpeed >= 0) and 1 or -1
+	local visualRate = math.clamp(1.2 + math.log10(math.max(mag, 1)) * 5.2 + (mag * 0.0002), 1.2, 48)
+	return math.clamp(visualRate * sign * dt, -6, 6)
+end
+
+local function lockHeavy(char)
+	if not char then return end
+	for _, d in ipairs(char:GetDescendants()) do
+		if d:IsA("BasePart") then
+			d.Massless = false
+			pcall(function()
+				d.CustomPhysicalProperties = PhysicalProperties.new(ENGINE_MAX_DENSITY, 2, 0, 100, 100)
+			end)
+		end
+	end
+end
+
+local function clearRing()
+	if ringFolder and ringFolder.Parent then
+		ringFolder:Destroy()
+	end
+	ringFolder = nil
+	table.clear(ringParts)
+end
+
+local function rebuildRingParts(char)
+	clearRing()
+	if not ringEnabled then return end
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	if not root then return end
+
+	local folder = Instance.new("Folder")
+	folder.Name = "ChaosVortexRing_HUB"
+	folder.Parent = char
+	ringFolder = folder
+
+	for i = 1, ringPartCount do
+		local isInner = (i % 2 == 0)
+		local baseSize = isInner and Vector3.new(0.75, 0.75, 1.25) or Vector3.new(1.15, 1.15, 1.75)
+
+		local p = Instance.new("Part")
+		p.Name = (isInner and "VortexInnerBlock_" or "VortexOuterBlock_") .. i
+		p.Shape = Enum.PartType.Block
+		p.Size = baseSize * partScale
+		p.Material = Enum.Material.Neon
+		p.Color = isInner and DEEP_PURPLE or NEON_PURPLE
+		p.Transparency = 0.05
+		p.Anchored = true
+		p.CanCollide = false
+		p.CanQuery = false
+		p.CanTouch = false
+		p.CastShadow = false
+		p.Parent = folder
+
+		local box = Instance.new("SelectionBox")
+		box.Adornee = p
+		box.Color3 = NEON_PURPLE
+		box.LineThickness = 0.02
+		box.SurfaceTransparency = 1
+		box.Parent = p
+
+		ringParts[i] = { part = p, inner = isInner, baseSize = baseSize }
+	end
+end
+
+local function applyPartScale()
+	for _, item in ipairs(ringParts) do
+		if item.part and item.part.Parent then
+			item.part.Size = item.baseSize * partScale
+		end
+	end
+end
+
+local function updateNeonRing(root, dt)
+	if not ringEnabled or not root or #ringParts == 0 then return end
+	ringAngle = (ringAngle + getWaveStep(dt)) % (math.pi * 200)
+	local basePos = root.Position + ORBIT_OFFSET
+
+	local shape = WAVE_SHAPES[waveShapeIdx]
+	local total = #ringParts
+	local outerR = getPurpleShellRadius()
+	local innerR = outerR * INNER_RATIO
+
+	for i, item in ipairs(ringParts) do
+		local p = item.part
+		if not p or not p.Parent then continue end
+
+		local frac = i / total
+		local dirSign = item.inner and -1 or 1
+		local theta = ringAngle * 0.55 * dirSign + frac * math.pi * 2
+		local r = item.inner and innerR or outerR
+		local yOff = 0
+
+		if shape == "Ring" then
+			yOff = math.sin(ringAngle * 1.1 + i * 0.8) * 1.25
+			r = r + math.cos(ringAngle * 0.8 + i) * 0.45
+		elseif shape == "SineWave" then
+			r = outerR + math.sin(frac * math.pi * 4 + ringAngle) * (outerR * 0.22)
+			yOff = math.cos(frac * math.pi * 2 + ringAngle) * 2.8
+		elseif shape == "Helix" then
+			local arm = (i % 2 == 0) and 1 or -1
+			yOff = (frac - 0.5) * 7.8 * arm + math.sin(ringAngle * 1.2 + i) * 1.1
+			r = (item.inner and innerR or outerR) * (0.72 + 0.28 * math.abs(math.sin(frac * math.pi + ringAngle * 0.35)))
+		elseif shape == "Pulse" then
+			local pulse = 0.55 + 0.45 * (0.5 + 0.5 * math.sin(ringAngle * 1.7 - frac * math.pi * 2))
+			r = r * pulse
+			yOff = math.sin(ringAngle * 1.7 + frac * math.pi) * 2.0
+		elseif shape == "Vortex" then
+			local funnel = 0.32 + 0.68 * frac
+			r = outerR * funnel
+			yOff = (0.5 - frac) * 7.2 + math.sin(ringAngle * 1.4 + i) * 0.6
+		elseif shape == "Star" then
+			local spike = 0.58 + 0.42 * math.abs(math.cos(frac * math.pi * 5 + ringAngle * 0.4))
+			r = outerR * spike
+			yOff = math.sin(frac * math.pi * 10 + ringAngle) * 1.6
+		elseif shape == "DNA" then
+			local strand = (i % 2 == 0) and 1 or -1
+			local twist = frac * math.pi * 4 + ringAngle * 0.7
+			r = outerR * (0.45 + 0.52 * math.abs(math.sin(twist)))
+			yOff = (frac - 0.5) * 8.4 * strand + math.cos(twist) * 0.7
+		elseif shape == "Crown" then
+			local peak = 0.65 + 0.35 * (0.5 + 0.5 * math.cos(frac * math.pi * 6 - ringAngle * 0.5))
+			r = outerR * peak
+			yOff = math.max(0, math.sin(frac * math.pi * 6 + ringAngle)) * 4.4 - 1.2
+		end
+
+		local pos = basePos + Vector3.new(
+			math.cos(theta) * r,
+			yOff,
+			math.sin(theta) * r
+		)
+		if isFiniteVec(pos) then
+			p.CFrame = CFrame.lookAt(pos, basePos) * CFrame.Angles(ringAngle * 0.55, theta, 0)
+		end
+	end
+end
+
+local function sanitizeRoot(root)
+	if not root then return end
+	local v = root.AssemblyLinearVelocity
+	if not isFiniteVec(v) or v.Magnitude > 260 then
+		root.AssemblyLinearVelocity = Vector3.zero
+	end
+	local av = root.AssemblyAngularVelocity
+	if not isFiniteVec(av) or av.Magnitude > 0.01 then
+		root.AssemblyAngularVelocity = Vector3.zero
+	end
+end
+
+local function isProtectedPart(part, char)
+	if not part or not part:IsA("BasePart") then return true end
+	if char and part:IsDescendantOf(char) then return true end
+	if ringFolder and part:IsDescendantOf(ringFolder) then return true end
+	local ancModel = part:FindFirstAncestorOfClass("Model")
+	if ancModel and ancModel:FindFirstChildOfClass("Humanoid") then
+		return true
+	end
+	return false
+end
+
+local function isBigPart(part)
+	local s = part.Size
+	local maxAxis = math.max(s.X, s.Y, s.Z)
+	local volume = s.X * s.Y * s.Z
+	return maxAxis >= bigAxisThreshold or volume >= bigVolumeThreshold
+end
+
+local function refreshOrbitCache(char, origin)
+	table.clear(orbitCache)
+	local radiusLimit = getEffectiveOrbitRadius() + MAX_ORBIT_SHELL_MARGIN
+	local candidates = {}
+
+	for _, obj in ipairs(Workspace:GetDescendants()) do
+		if obj:IsA("BasePart") and not obj.Anchored and not isProtectedPart(obj, char) then
+			local dist = (obj.Position - origin).Magnitude
+			if dist <= radiusLimit then
+				candidates[#candidates + 1] = { part = obj, dist = dist }
+			end
+		end
+	end
+
+	table.sort(candidates, function(a, b)
+		return a.dist < b.dist
+	end)
+
+	local limit = math.min(#candidates, MAX_ORBIT_TARGETS)
+	for i = 1, limit do
+		orbitCache[i] = candidates[i].part
+	end
+end
+
+local function applyOrbitVelocity(part, rootPos, maxR, tangentSpeed, spinSpeed, dt)
+	local toPart = part.Position - rootPos
+	local flat = Vector3.new(toPart.X, 0, toPart.Z)
+	local dist = flat.Magnitude
+	local radial = dist > 0.05 and flat.Unit or Vector3.new(1, 0, 0)
+	local tangent = Vector3.new(-radial.Z, 0, radial.X)
+
+	local phase = orbitPhase[part]
+	if not phase then
+		phase = math.random() * math.pi * 2
+		orbitPhase[part] = phase
+	end
+
+	local targetR = math.clamp(maxR * 0.78, 2.0, maxR)
+	local radialError = targetR - dist
+	local radialVel = math.clamp(radialError * ORBIT_PULL_GAIN, -320, 320)
+
+	local targetY = rootPos.Y + ORBIT_HEIGHT_OFFSET + math.sin(os.clock() * 4 + phase) * 1.4
+	local yVel = math.clamp((targetY - part.Position.Y) * 14, -95, 115)
+
+	local sign = (waveSpeed >= 0) and 1 or -1
+	local vel = tangent * (tangentSpeed * sign) + radial * radialVel + Vector3.new(0, yVel, 0)
+	if vel.Magnitude > ENGINE_MAX_VEL then
+		vel = vel.Unit * ENGINE_MAX_VEL
+	end
+
+	if isFiniteVec(vel) then
+		pcall(function()
+			part:ApplyImpulse(Vector3.new(0, part:GetMass() * Workspace.Gravity * dt * 0.85, 0))
+			part.AssemblyAngularVelocity = Vector3.new(0, spinSpeed * sign, 0)
+			part.AssemblyLinearVelocity = vel
+		end)
+	end
+end
+
+local function flingNearbyRigs(char, rootPos, flingSpeed, spinSpeed, now)
+	if not flingRigsEnabled then return end
+	local scanRadius = getEffectiveOrbitRadius()
+
+	for _, model in ipairs(Workspace:GetDescendants()) do
+		if model:IsA("Model") and model ~= char then
+			local hum = model:FindFirstChildOfClass("Humanoid")
+			local targetRoot = model:FindFirstChild("HumanoidRootPart")
+			if hum and hum.Health > 0 and targetRoot and targetRoot:IsA("BasePart") and not targetRoot.Anchored then
+				local delta = targetRoot.Position - rootPos
+				if delta.Magnitude <= scanRadius and (now - (lastRigFling[model] or 0)) >= 0.08 then
+					lastRigFling[model] = now
+					local flat = Vector3.new(delta.X, 0, delta.Z)
+					local radial = flat.Magnitude > 0.05 and flat.Unit or Vector3.new(1, 0, 0)
+					local tangent = Vector3.new(-radial.Z, 0, radial.X)
+					local vel = tangent * (flingSpeed * 0.9) + radial * (flingSpeed * 1.1) + Vector3.new(0, math.clamp(flingSpeed * 0.55, 120, 4500), 0)
+					if vel.Magnitude > ENGINE_MAX_VEL then
+						vel = vel.Unit * ENGINE_MAX_VEL
+					end
+					if isFiniteVec(vel) then
+						pcall(function()
+							targetRoot.AssemblyAngularVelocity = Vector3.new(0, spinSpeed, 0)
+							targetRoot.AssemblyLinearVelocity = vel
+						end)
+					end
+				end
+			end
+		end
+	end
+end
+
+-- GUI HUB
+local existingGui = playerGui:FindFirstChild("ChaosVortexHubGui")
+if existingGui then existingGui:Destroy() end
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "ChaosVortexHubGui"
+gui.ResetOnSpawn = false
+gui.Parent = playerGui
+
+local frame = Instance.new("Frame")
+frame.Size = UDim2.fromOffset(286, 444)
+frame.Position = UDim2.new(0, 18, 0.5, -222)
+frame.BackgroundColor3 = Color3.fromRGB(16, 10, 26)
+frame.BorderSizePixel = 0
+frame.Active = true
+frame.Draggable = true
+frame.Parent = gui
+
+Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 12)
+local stroke = Instance.new("UIStroke", frame)
+stroke.Color = NEON_PURPLE
+stroke.Thickness = 1.6
+
+local icon = Instance.new("ImageLabel")
+icon.Size = UDim2.fromOffset(24, 24)
+icon.Position = UDim2.fromOffset(8, 8)
+icon.BackgroundTransparency = 1
+icon.Image = HUB_IMAGE
+icon.ScaleType = Enum.ScaleType.Crop
+icon.Parent = frame
+Instance.new("UICorner", icon).CornerRadius = UDim.new(0, 6)
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -44, 0, 28)
+title.Position = UDim2.fromOffset(38, 6)
+title.BackgroundTransparency = 1
+title.Text = string.upper(SCRIPT_NAME) .. " // FREE VALUE HUB"
+title.TextColor3 = Color3.fromRGB(230, 145, 255)
+title.Font = Enum.Font.GothamBold
+title.TextSize = 13
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.Parent = frame
+
+local function makeRow(y)
+	local row = Instance.new("Frame")
+	row.Size = UDim2.new(1, -16, 0, 28)
+	row.Position = UDim2.fromOffset(8, y)
+	row.BackgroundTransparency = 1
+	row.Parent = frame
+	return row
+end
+
+local function makeBtn(parent, text, x, w)
+	local b = Instance.new("TextButton")
+	b.Position = UDim2.fromOffset(x, 0)
+	b.Size = UDim2.fromOffset(w, 28)
+	b.BackgroundColor3 = Color3.fromRGB(45, 20, 72)
+	b.TextColor3 = Color3.new(1, 1, 1)
+	b.Font = Enum.Font.GothamSemibold
+	b.TextSize = 11
+	b.Text = text
+	b.BorderSizePixel = 0
+	b.Parent = parent
+	Instance.new("UICorner", b).CornerRadius = UDim.new(0, 7)
+	return b
+end
+
+local function makeLbl(parent, text, x, w)
+	local l = Instance.new("TextLabel")
+	l.Position = UDim2.fromOffset(x, 0)
+	l.Size = UDim2.fromOffset(w, 28)
+	l.BackgroundTransparency = 1
+	l.TextColor3 = Color3.fromRGB(215, 210, 230)
+	l.Font = Enum.Font.Gotham
+	l.TextSize = 11
+	l.Text = text
+	l.TextXAlignment = Enum.TextXAlignment.Left
+	l.Parent = parent
+	return l
+end
+
+local function makeInput(parent, text, x, w)
+	local tb = Instance.new("TextBox")
+	tb.Position = UDim2.fromOffset(x, 0)
+	tb.Size = UDim2.fromOffset(w, 28)
+	tb.BackgroundColor3 = Color3.fromRGB(30, 18, 48)
+	tb.TextColor3 = Color3.fromRGB(245, 215, 255)
+	tb.Font = Enum.Font.GothamBold
+	tb.TextSize = 11
+	tb.Text = text
+	tb.ClearTextOnFocus = false
+	tb.BorderSizePixel = 0
+	tb.Parent = parent
+	Instance.new("UICorner", tb).CornerRadius = UDim.new(0, 7)
+	local s = Instance.new("UIStroke", tb)
+	s.Color = Color3.fromRGB(120, 40, 180)
+	s.Thickness = 1
+	return tb
+end
+
+local r1 = makeRow(38)
+local toggleRingBtn = makeBtn(r1, "Neon Orbit: ON", 0, 131)
+local toggleRigsBtn = makeBtn(r1, "Fling Rigs: OFF", 139, 131)
+
+local rOrbitAll = makeRow(72)
+local toggleOrbitAllBtn = makeBtn(rOrbitAll, "Orbit All Unanchored: OFF", 0, 270)
+
+local r2 = makeRow(108)
+makeLbl(r2, "Wave Speed:", 0, 86)
+local waveSpdBox = makeInput(r2, tostring(waveSpeed), 90, 180)
+
+local r3 = makeRow(144)
+makeLbl(r3, "Orbit Radius:", 0, 120)
+local areaBox = makeInput(r3, tostring(orbitRadius), 124, 146)
+
+local r4 = makeRow(180)
+makeLbl(r4, "Part Count:", 0, 120)
+local countBox = makeInput(r4, tostring(ringPartCount), 124, 146)
+
+local r5 = makeRow(216)
+makeLbl(r5, "Part Scale:", 0, 120)
+local scaleBox = makeInput(r5, tostring(partScale), 124, 146)
+
+local r6 = makeRow(252)
+makeLbl(r6, "Max Axis / Vol:", 0, 112)
+local axisBox = makeInput(r6, tostring(bigAxisThreshold), 116, 74)
+local volBox = makeInput(r6, tostring(bigVolumeThreshold), 196, 74)
+
+local r7 = makeRow(288)
+makeLbl(r7, "Wave Length:", 0, 120)
+local waveLenBox = makeInput(r7, tostring(waveLength), 124, 146)
+
+local r8 = makeRow(324)
+local shapeBtn = makeBtn(r8, "Wave Shape: " .. WAVE_SHAPES[waveShapeIdx], 0, 270)
+
+local r9 = makeRow(360)
+local applyBtn = makeBtn(r9, "Apply Values", 0, 131)
+local resetBtn = makeBtn(r9, "Reset", 139, 131)
+
+local hintLbl = makeLbl(makeRow(398), SCRIPT_NAME .. " | RightShift: Toggle", 0, 270)
+hintLbl.TextColor3 = Color3.fromRGB(165, 130, 205)
+hintLbl.TextSize = 10
+
+local function syncHub(preserveFocusedBox)
+	toggleRingBtn.Text = ringEnabled and "Neon Orbit: ON" or "Neon Orbit: OFF"
+	toggleRingBtn.BackgroundColor3 = ringEnabled and Color3.fromRGB(125, 25, 185) or Color3.fromRGB(48, 45, 58)
+
+	toggleRigsBtn.Text = flingRigsEnabled and "Fling Rigs: ON" or "Fling Rigs: OFF"
+	toggleRigsBtn.BackgroundColor3 = flingRigsEnabled and Color3.fromRGB(170, 35, 135) or Color3.fromRGB(48, 45, 58)
+
+	toggleOrbitAllBtn.Text = orbitAllUnanchored and "Orbit All Unanchored: ON" or "Orbit All Unanchored: OFF"
+	toggleOrbitAllBtn.BackgroundColor3 = orbitAllUnanchored and Color3.fromRGB(145, 30, 195) or Color3.fromRGB(48, 45, 58)
+
+	if not preserveFocusedBox then
+		waveSpdBox.Text = tostring(waveSpeed)
+		areaBox.Text = tostring(orbitRadius)
+		countBox.Text = tostring(ringPartCount)
+		scaleBox.Text = tostring(partScale)
+		axisBox.Text = tostring(bigAxisThreshold)
+		volBox.Text = tostring(bigVolumeThreshold)
+		waveLenBox.Text = tostring(waveLength)
+	end
+	shapeBtn.Text = "Wave Shape: " .. WAVE_SHAPES[waveShapeIdx]
+end
+
+local function applyInputs()
+	local oldCount = ringPartCount
+	local oldScale = partScale
+
+	waveSpeed = parseNum(waveSpdBox.Text, waveSpeed, -1e30, 1e30)
+	orbitRadius = parseNum(areaBox.Text, orbitRadius, 0.5, 250)
+	ringPartCount = math.floor(parseNum(countBox.Text, ringPartCount, 1, 96))
+	partScale = parseNum(scaleBox.Text, partScale, 0.05, 20)
+	bigAxisThreshold = parseNum(axisBox.Text, bigAxisThreshold, 0.1, 10000)
+	bigVolumeThreshold = parseNum(volBox.Text, bigVolumeThreshold, 0.1, 1e7)
+	waveLength = parseNum(waveLenBox.Text, waveLength, 0.2, 200)
+
+	if ringPartCount ~= oldCount then
+		rebuildRingParts(player.Character)
+	elseif partScale ~= oldScale then
+		applyPartScale()
+	end
+	table.clear(orbitCache)
+	lastScan = 0
+	syncHub(false)
+end
+
+for _, box in ipairs({ waveSpdBox, areaBox, countBox, scaleBox, axisBox, volBox, waveLenBox }) do
+	box.FocusLost:Connect(function()
+		applyInputs()
+	end)
+end
+
+applyBtn.MouseButton1Click:Connect(applyInputs)
+
+toggleRingBtn.MouseButton1Click:Connect(function()
+	ringEnabled = not ringEnabled
+	if ringEnabled then
+		rebuildRingParts(player.Character)
+	else
+		clearRing()
+	end
+	syncHub(true)
+end)
+
+toggleRigsBtn.MouseButton1Click:Connect(function()
+	flingRigsEnabled = not flingRigsEnabled
+	syncHub(true)
+end)
+
+toggleOrbitAllBtn.MouseButton1Click:Connect(function()
+	orbitAllUnanchored = not orbitAllUnanchored
+	table.clear(orbitCache)
+	lastScan = 0
+	syncHub(true)
+end)
+
+shapeBtn.MouseButton1Click:Connect(function()
+	waveShapeIdx = (waveShapeIdx % #WAVE_SHAPES) + 1
+	syncHub(true)
+end)
+
+resetBtn.MouseButton1Click:Connect(function()
+	local char = player.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	if root then
+		root.AssemblyLinearVelocity = Vector3.zero
+		root.AssemblyAngularVelocity = Vector3.zero
+	end
+	table.clear(lastOrbit)
+	table.clear(lastRigFling)
+	lastSelfLaunch = 0
+end)
+
+UserInputService.InputBegan:Connect(function(input, gp)
+	if gp then return end
+	if input.KeyCode == Enum.KeyCode.RightShift then
+		frame.Visible = not frame.Visible
+	end
+end)
+
+syncHub(false)
+
+RunService.Heartbeat:Connect(function(dt)
+	local char = player.Character
+	local root = char and char:FindFirstChild("HumanoidRootPart")
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not root or not hum or hum.Health <= 0 then return end
+
+	sanitizeRoot(root)
+	updateNeonRing(root, dt)
+
+	local now = os.clock()
+	local flingSpeed = getEngineSpeed()
+	local effR = getEffectiveOrbitRadius()
+	local orbitSpeed = math.clamp(flingSpeed * 0.45, 55, 420)
+	local spinSpeed = math.clamp(ENGINE_MAX_SPIN * (flingSpeed / ENGINE_MAX_VEL), 180, ENGINE_MAX_SPIN)
+
+	if orbitAllUnanchored then
+		if (now - lastScan) >= SCAN_INTERVAL then
+			lastScan = now
+			refreshOrbitCache(char, root.Position)
+		end
+
+		for _, part in ipairs(orbitCache) do
+			if part and part.Parent and part:IsA("BasePart") and not part.Anchored and not isProtectedPart(part, char) then
+				applyOrbitVelocity(part, root.Position, effR, orbitSpeed, spinSpeed, dt)
+			end
+		end
+	end
+
+	flingNearbyRigs(char, root.Position, flingSpeed, spinSpeed, now)
+
+	if not orbitEnabled then return end
+
+	params.FilterDescendantsInstances = { char }
+	local hits = Workspace:GetPartBoundsInRadius(root.Position, effR + MAX_ORBIT_SHELL_MARGIN, params)
+
+	for _, part in ipairs(hits) do
+		if part:IsA("BasePart") and not part.Anchored and not isProtectedPart(part, char) then
+			local toPart = part.Position - root.Position
+			local flat = Vector3.new(toPart.X, 0, toPart.Z)
+			local dist = flat.Magnitude
+			local radial = dist > 0.05 and flat.Unit or Vector3.new(1, 0, 0)
+			local tangent = Vector3.new(-radial.Z, 0, radial.X)
+
+			if isBigPart(part) and (now - lastSelfLaunch) >= SELF_LAUNCH_COOLDOWN then
+				lastSelfLaunch = now
+				local launchVel = Vector3.new(-radial.X * SELF_LAUNCH_BACK, SELF_LAUNCH_UP, -radial.Z * SELF_LAUNCH_BACK)
+				if isFiniteVec(launchVel) then
+					pcall(function()
+						root.AssemblyAngularVelocity = Vector3.zero
+						root.AssemblyLinearVelocity = launchVel
+					end)
+				end
+			end
+
+			if (now - (lastOrbit[part] or 0)) >= COOLDOWN then
+				lastOrbit[part] = now
+				if orbitAllUnanchored then
+					applyOrbitVelocity(part, root.Position, effR, orbitSpeed, spinSpeed, dt)
+				else
+					local vel = tangent * flingSpeed + radial * (flingSpeed * 0.45) + Vector3.new(0, math.clamp(flingSpeed * 0.45, 120, 4500), 0)
+					if vel.Magnitude > ENGINE_MAX_VEL then
+						vel = vel.Unit * ENGINE_MAX_VEL
+					end
+					if isFiniteVec(vel) then
+						pcall(function()
+							part.AssemblyAngularVelocity = Vector3.new(0, spinSpeed, 0)
+							part.AssemblyLinearVelocity = vel
+						end)
+					end
+				end
+			end
+		end
+	end
+end)
+
+if player.Character then
+	lockHeavy(player.Character)
+	rebuildRingParts(player.Character)
+end
+
+player.CharacterAdded:Connect(function(char)
+	task.wait(0.3)
+	lockHeavy(char)
+	rebuildRingParts(char)
+end)
+
+print(string.format("[%s] Ready | Radius=%.1f | WaveSpeed=%d", SCRIPT_NAME, orbitRadius, waveSpeed))
